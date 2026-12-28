@@ -82,6 +82,9 @@ npm run build    # production build in dist/
 `node tools/render-check.mjs dist-test` renders generated MusicXML with Verovio in Node to catch
 layout errors.
 
+`npm run compare` scores the parser on old Personal Composer 2.x files (`testdata/oldformat/`)
+against the MIDI that Personal Composer itself exported. See [tools/compare/README.md](tools/compare/README.md).
+
 ## Publishing on GitHub Pages
 
 The repository includes a GitHub Actions workflow (`.github/workflows/deploy.yml`) that builds the
