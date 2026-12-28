@@ -74,6 +74,17 @@ const pickupOf = (doc) => {
   return m && m.lengthQ < m.nominalQ - 1e-6 ? m.lengthQ : 0;
 };
 
+/** Length of the first measure in quarters, from byte 1 of the first STIK record (16ths); null if absent. */
+function stikFirstLengthQ(b) {
+  for (let i = 0x180; i + 12 < b.length; i++) {
+    if (b[i] === 0x53 && b[i + 1] === 0x54 && b[i + 2] === 0x49 && b[i + 3] === 0x4b) {
+      const len16 = b[i + 9];
+      return b[i + 8] === 0 && len16 > 0 ? len16 / 4 : null;
+    }
+  }
+  return null;
+}
+
 /** Per-measure comparison: the MIDI timeline is cut at the candidate's own barlines. */
 function score(tl, doc) {
   const cand = doc.notes.filter((n) => !n.grace && !n.tieCont);
@@ -191,9 +202,17 @@ for (const stem of stems) {
   const doc = xml ? readMusicXml(xml) : null;
   const omr = omrPath ? readMusicXml(readFileSync(omrPath, 'utf8')) : null;
 
-  // Pickup length: the OMR of PC's printout is authoritative; fall back to the candidate.
-  const pickupQ = omr ? pickupOf(omr) : pickupOf(doc);
+  // Pickup length used to cut the MIDI. PC's MIDI export follows the length stored in the first
+  // STIK record (byte 1, in 16ths), which can differ from what is printed: TRUMPET1 prints an
+  // eighth-note pickup but stores (and exports) a quarter. Use that; fall back to the OMR of PC's
+  // printout, then to the candidate. A full-length first STIK record (SONNY1) means the pickup is
+  // padded into a whole bar; the OMR then gives the pickup length to shift the padded MIDI by.
+  const stikPickup = stikFirstLengthQ(pcBytes);
+  const sig0 = midi.timeSigs.find((t) => t.q <= 1e-9) ?? { num: 4, den: 4 };
+  const fullQ = (sig0.num * 4) / sig0.den;
+  const pickupQ = stikPickup != null && stikPickup < fullQ - 1e-6 ? stikPickup : (omr ? pickupOf(omr) : pickupOf(doc));
   const tl = midiTimeline(midi, pickupQ, opt.tol);
+  row.notatedPickup = omr ? pickupOf(omr) : null;
   row.midiBars = tl.bars.length;
   row.pickup = tl.pickupQ;
   row.midiPadded = tl.padded;

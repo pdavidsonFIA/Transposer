@@ -44,7 +44,7 @@ const SYMBOL_GLYPHS: Record<number, Articulation> = {
 const SIGN_GLYPHS: Record<number, 'segno' | 'coda'> = { 0x85: 'segno', 0xe2: 'coda', 0xe3: 'coda' };
 
 // Item / sub-record types
-const T_SLUR = 0x04, T_TIE = 0x05, T_HAIRPIN = 0x07, T_LINE = 0x08, T_ITEM0E = 0x0e, T_TEXT = 0x12, T_DYNAMIC = 0x15,
+const T_SLUR = 0x04, T_TIE = 0x05, T_LINETEXT = 0x06, T_HAIRPIN = 0x07, T_LINE = 0x08, T_ITEM0E = 0x0e, T_TEXT = 0x12, T_DYNAMIC = 0x15,
   T_SYMBOL16 = 0x16, T_TEMPO = 0x18, T_SYMBOL = 0x1a, T_ENDING = 0x30, T_LINE31 = 0x31, T_LYRIC = 0x32, T_TUPLET = 0x33;
 
 /** Size of the payload following the 4-byte item header, for fixed-size items. */
@@ -112,6 +112,11 @@ interface StikRecord {
   multiRest: number;
   number: number;
   barline: number;
+  /**
+   * Byte 1: the measure's actual length in 16ths. Shorter than the time signature for a pickup
+   * and for the two halves of a bar split by a mid-bar repeat. Only used for 2.x files so far.
+   */
+  length16: number;
 }
 
 interface PageText { text: string; size: number; font: number; y: number; x: number }
@@ -163,7 +168,7 @@ export function parsePc(input: ArrayBuffer | Uint8Array, fileName?: string): Sco
     warnings.push(`Measure blocks (${blocks.length}) are not a multiple of the measure count (${measureCount}); some music may be missing.`);
   }
 
-  const score = buildScore(blocks, stik, staffCount, measureCount, pageTexts, warnings);
+  const score = buildScore(blocks, stik, staffCount, measureCount, pageTexts, warnings, version < 0x29);
   score.source = { format: 'pc', fileName };
   return score;
 }
@@ -178,6 +183,10 @@ function parseStik(r: Reader, stikAt: number, museAt: number): StikRecord[] {
     if (r.u8(p) !== 0) break;
     const width = r.u16(p + 2);
     const nExtra = r.u8(p + 4);
+    // A record whose layout extras would run into the MUSE tag is not a real measure
+    // (TRUMPET1's STIK has one more record than MUSE has blocks, ending exactly that way).
+    if (p + 28 + 8 * nExtra > museAt) break;
+    const length16 = r.u8(p + 1);
     const flags = r.u16(p + 10);
     const multiRest = r.u8(p + 12);
     const number = r.u16(p + 22);
@@ -185,7 +194,7 @@ function parseStik(r: Reader, stikAt: number, museAt: number): StikRecord[] {
     // barline code lives in byte 6 of the final entry.
     const lastEntry = nExtra > 0 ? p + 28 + 8 * (nExtra - 1) : p + 20;
     const barline = r.u8(lastEntry + 6);
-    recs.push({ width, flags, multiRest, number, barline });
+    recs.push({ width, flags, multiRest, number, barline, length16 });
     p += 28 + 8 * nExtra;
     if (width === 0 && nExtra === 0 && recs.length > 1) { recs.pop(); break; }
   }
@@ -204,8 +213,9 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
   if (type === T_TEXT || type === T_LYRIC || type in TEXT_GEOMETRY_TAIL) {
     // Symbol-only text items (a music-font glyph such as a fermata or segno) carry no string.
     // They are recognised by the music-font marker in the style word at offset 14.
-    const musicFont = (r.u16(p + 14) & 0xff00) === 0x0200;
-    const hasString = type !== T_TEXT || !musicFont || version < 0x29;
+    // In the 2.x formats (version < 0x29) the music font is flagged by bit 7 of the font word.
+    const musicFont = version < 0x29 ? (r.u8(p + 10) & 0x80) !== 0 : (r.u16(p + 14) & 0xff00) === 0x0200;
+    const hasString = type !== T_TEXT || !musicFont;
     void font;
     if (hasString) {
       const len = r.u16(q);
@@ -218,7 +228,7 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
       // Variable geometry terminated by 0b 00 01 00 <n> 00 00 00 00 00.
       let end = -1;
       for (let i = q; i + 12 <= r.length && i < q + 48; i++) {
-        if (r.u8(i) === 0x0b && r.u8(i + 1) === 0 && r.u8(i + 2) === 1 && r.u8(i + 3) === 0 && r.u8(i + 4) >= 1 && r.u8(i + 4) <= 9 && r.u8(i + 5) === 0 && r.u32(i + 6) === 0) { end = i + 10; break; }
+        if (r.u8(i) === 0x0b && r.u8(i + 1) === 0 && r.u8(i + 2) === 1 && r.u8(i + 3) === 0 && r.u8(i + 4) <= 9 && r.u8(i + 5) === 0 && r.u32(i + 6) === 0) { end = i + 10; break; }
       }
       if (end < 0) throw new Error(`could not find the end of an ending bracket at 0x${q.toString(16)}`);
       payload = r.slice(q, end);
@@ -228,6 +238,13 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
       q += TEXT_GEOMETRY_TAIL[type];
     }
   } else {
+    if (type === T_TUPLET && version < 0x29) {
+      // 2.x tuplets carry the number as a string (e.g. "3") before the 40-byte geometry.
+      const len = r.u16(q);
+      if (len > 16) throw new Error(`implausible tuplet label length ${len} at 0x${q.toString(16)}`);
+      text = r.latin1(q + 2, len);
+      q += 2 + len;
+    }
     const tail = TEXTLIKE_TAIL[type];
     payload = r.slice(q, q + tail);
     q += tail;
@@ -245,12 +262,22 @@ function readItem(r: Reader, p: number, version: number): { item: RawItem; end: 
       end: p + 4 + tail,
     };
   }
+  if (type === T_LINETEXT) {
+    // Line with a label (e.g. "slide"): 24 bytes of geometry after the 4-byte header, then a string.
+    const len = r.u16(p + 28);
+    if (len > 1000) throw new Error(`implausible text length ${len} at 0x${(p + 28).toString(16)}`);
+    const payload = r.slice(p + 4, p + 28);
+    return {
+      item: { type, sub: r.u8(p + 1), x: r.i16(p + 4), y: r.i16(p + 6), font: 0, charcode: 0, text: r.latin1(p + 30, len), payload, key: hex(payload) },
+      end: p + 30 + len,
+    };
+  }
   if (type in TEXTLIKE_TAIL || type in TEXT_GEOMETRY_TAIL || type === T_TEXT || type === T_LYRIC) return readTextLike(r, p, type, version);
   return null;
 }
 
 function isItemType(t: number): boolean {
-  return t in FIXED_ITEM_TAIL || t in TEXTLIKE_TAIL || t in TEXT_GEOMETRY_TAIL || t === T_TEXT || t === T_LYRIC;
+  return t in FIXED_ITEM_TAIL || t in TEXTLIKE_TAIL || t in TEXT_GEOMETRY_TAIL || t === T_TEXT || t === T_LYRIC || t === T_LINETEXT;
 }
 
 function parseBlock(r: Reader, start: number, version: number, warnings: string[]): { block: RawBlock; end: number } {
@@ -289,8 +316,10 @@ function parseBlock(r: Reader, start: number, version: number, warnings: string[
         if (flag & 0x02) {
           const a = r.u8(p);
           const b = r.u8(p + 1);
-          note.accidental = decodeAccidental(a, b);
-          if (!note.accidental) warnings.push(`Unknown accidental code ${a.toString(16)} ${b.toString(16)} at 0x${p.toString(16)}`);
+          // 2.x files keep the accidental kind in flag bits 2-3 (0 sharp, 1 flat, 2 natural);
+          // the two trailing bytes are not the kind there (TRUMPET1 has 04 04 for all three).
+          note.accidental = version < 0x29 ? OLD_ACCIDENTALS[(flag >> 2) & 3] : decodeAccidental(a, b);
+          if (!note.accidental) warnings.push(`Unknown accidental code ${a.toString(16)} ${b.toString(16)} (flag ${flag.toString(16)}) at 0x${p.toString(16)}`);
           p += 2;
         }
         while (p + 2 <= r.length && isItemType(r.u8(p)) && r.u8(p + 1) === 0x03) {
@@ -316,6 +345,9 @@ function parseBlock(r: Reader, start: number, version: number, warnings: string[
   };
   return { block, end: p };
 }
+
+/** Accidental kinds in 2.x note flags, indexed by (flag >> 2) & 3; index 3 not seen yet. */
+const OLD_ACCIDENTALS: (RawNote['accidental'])[] = ['sharp', 'flat', 'natural', undefined];
 
 function decodeAccidental(a: number, b: number): RawNote['accidental'] {
   switch (a) {
@@ -373,7 +405,7 @@ interface StaffInfo {
 }
 
 function buildScore(blocks: RawBlock[], stik: StikRecord[], staffCount: number, measureCount: number,
-  pageTexts: PageText[], warnings: string[]): Score {
+  pageTexts: PageText[], warnings: string[], useStikLength = false): Score {
   const staffInfos: StaffInfo[] = [];
   for (let s = 0; s < staffCount; s++) {
     let hasLyrics = false, noteCount = 0;
@@ -400,6 +432,7 @@ function buildScore(blocks: RawBlock[], stik: StikRecord[], staffCount: number, 
     const grp = groups[g];
     const part: Part = { id: `P${g + 1}`, name: grp.name, staffCount: grp.staves.length, measures: [], grandStaff: grp.staves.length > 1 };
     const ctx = new PartContext(grp.staves.length);
+    ctx.useStikLength = useStikLength;
     ctx.headings = headings;
     ctx.captureHeadings = !meta.title;
     for (const t of [meta.title, meta.subtitle]) if (t) ctx.titleTexts.add(t.toLowerCase());
@@ -532,6 +565,8 @@ class PartContext {
   lastKey: number | undefined;
   lastTime: string | undefined;
   pendingForwardRepeat = false;
+  /** Take measure lengths from the STIK records (2.x files) instead of the time signature */
+  useStikLength = false;
   constructor(staves: number) {
     for (let i = 0; i < staves; i++) { this.pendingSlurs.push(new Map()); this.tiedAlter.push(new Map()); this.lastClef.push(undefined); }
   }
@@ -567,7 +602,11 @@ function buildMeasure(staffBlocks: (RawBlock | undefined)[], rec: StikRecord, me
   const timeNum = first?.timeNum ?? 4;
   const timeDen = DEN_CODES[first?.timeDenCode ?? 0x0a] ?? 4;
   const time: TimeSignature = { beats: timeNum, beatType: timeDen };
-  const length = Math.round(timeNum * (4 / timeDen) * DIVISIONS);
+  const nominal = Math.round(timeNum * (4 / timeDen) * DIVISIONS);
+  // Pickups and bars split by a mid-bar repeat are shorter than the time signature; PC stores the
+  // real length in the STIK record, and its MIDI export follows it.
+  const stikLength = Math.round(rec.length16 * (DIVISIONS / 4));
+  const length = ctx.useStikLength && stikLength > 0 && stikLength < nominal ? stikLength : nominal;
   const measure: Measure = { number: displayNumber, staves: [], length };
   const timeKey = `${timeNum}/${timeDen}`;
   if (ctx.lastTime !== timeKey) { measure.time = time; ctx.lastTime = timeKey; }

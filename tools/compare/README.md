@@ -42,6 +42,10 @@ Outputs go to `tools/compare/out/` (git-ignored): `<FILE>.musicxml` (parser outp
      others pad it into a full first bar (SONNY1). The pickup length is taken from the OMR (fallback:
      the candidate's first measure); padded files are shifted back so every MIDI timeline starts
      with a pickup of the right length.
+   - Update: the pickup length now comes first from byte 1 of the first STIK record of the `.pc`
+     (the bar length in 16ths), because that is what PC's MIDI export follows. It differs from the
+     printout in TRUMPET1 (printed eighth, stored and exported quarter). If the STIK says a full
+     bar (SONNY1, padded pickup), the OMR pickup is used as before.
 2. **Candidate** (`musicxml.mjs`): a small score-partwise reader. Onsets come from the running
    cursor (`backup`/`forward`/`chord` honoured). Grace notes and tie continuations (`<tie type="stop">`)
    are excluded, because MIDI has one note-on for a tied note. Sounding pitch = written +
@@ -88,6 +92,27 @@ Reading it: SEIGE1 and STARDOWN have all the right notes (SEQ 100%), but the par
 the bar at a mid-bar repeat, so every later bar is shifted. ROLL1 and TRUMPET1 fail in
 block parsing ("could not find the end of an ending bracket"). SONYSM1 stops reading after 15
 blocks. SONNY1 is note-perfect, but it has 28 measures against 26 in the printout.
+
+## After the 2.x record-layout fixes (t_b80bbb5f)
+
+```
+FILE       FMT  MIDI  OUT  MATCH  MATCH%  PITCH  MISS  EXTRA  SEQ%  1ST-DIFF  MEAS  OMR-MEAS  OMR%  OMR-SEQ%  WARN
+ROLL1     0x20    67   67     67    100%      0     0      0  100%         -    34        26  100%      100%     2
+SEIGE1    0x00   280  284    280    100%      0     0      0  100%         -    80        79   30%       95%     1
+SONNY1    0x00    42   42     42    100%      0     0      0  100%         -    28        26   24%      100%     1
+SONYSM1   0x20    82   82     82    100%      0     0      0  100%         -    19        18   67%      100%     1
+STARDOWN  0x00   210  210    210    100%      0     0      0  100%         -    23        19   97%       97%     1
+TRUMPET1  0x00   139  139    139    100%      0     0      0  100%         -    23        20   19%       90%    38
+```
+
+SEIGE1's OUT of 284 includes 4 tie continuations (one MIDI note-on each). What changed is
+described in `docs/pc-format.md`, "Personal Composer 2.x files". Measure lengths now come from the
+STIK records, which also fixed the mid-bar-repeat cascade in SEIGE1 and STARDOWN. 36 of TRUMPET1's 38
+warnings are unbracketed triplets that are shortened rather than recognised as tuplets; their
+onsets are right.
+
+Debug dumps of the raw records: `python3 tools/compare/pcdump.py testdata/oldformat/pc/ROLL1.PC [maxBlocks]`
+(MUSE blocks, items, notes, rests) and `python3 tools/compare/stikdump.py <file>` (STIK records).
 
 ## Adding samples
 

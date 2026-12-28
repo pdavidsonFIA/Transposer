@@ -102,3 +102,62 @@ applying the usual within-measure rule.
 
 `00 | start (16ths) | flags (bit 0 = dot) | duration code | 00 | i8 staff position | 00 00 00 | layer flag`.
 A measure whose voices are all empty is a whole-measure rest.
+
+## Personal Composer 2.x files (format byte 0x00 / 0x20)
+
+Files saved by PC 2.0.x share the layout above, with these differences. They were decoded from
+the six samples in `testdata/oldformat/` (PC's own MIDI export and printout as ground truth) and
+are gated on `version < 0x29` in the parser. `tools/compare/pcdump.py` and `stikdump.py` print
+the blocks and STIK records the way the parser walks them.
+
+### STIK: byte 1 is the measure length
+
+Byte 1 of each STIK record is the bar's real length in 16ths (0x10 in 4/4, 0x06 in 3/8). It is
+shorter than the time signature for a pickup (SEIGE1 0x02, SONYSM1/STARDOWN/TRUMPET1 0x04) and for
+both halves of a bar split by a mid-bar repeat (SEIGE1 m9 = 0x0e + 0x02; TRUMPET1's 2nd ending is
+0x0c, followed by a 0x04 pickup into the second strain). PC's MIDI export follows these lengths,
+and the parser now uses them as the measure length. A file that pads its pickup into a whole bar
+(SONNY1) stores the full length and puts the notes at the end of the bar.
+
+The stored length can differ from what is printed: TRUMPET1 prints an eighth-note pickup but
+stores (and exports to MIDI) a quarter.
+
+TRUMPET1's STIK has one record more than MUSE has blocks; the extra record's layout extras would
+run into the `MUSE` tag. The parser stops at a record that does not fit before `MUSE`.
+
+### Text-like items
+
+- **Music-font glyphs.** A 0x12 text item has no string when bit 7 of the font word (+10) is set
+  (font 0x80/0xc0; e.g. the 0xcd roll mark in ROLL1, 0xdc in TRUMPET1). In 0x29 files the marker
+  is the style word at +14 instead. Reading a string there swallowed the next two bytes and
+  misaligned every following block — this was the cause of ROLL1's 0 notes.
+- **0x30 ending / bracket line.** Same as in 0x29 (26-byte header, string, geometry ending in
+  `0b 00 01 00 <n> 00 00 00 00 00`), but `<n>` can be 0. That is the case for every 0x30 item in
+  these files: TRUMPET1's volta brackets (string empty, ending number in the glyph code: 0x31
+  '1', 0x32 '2') and ROLL1's bracketed "Written"/"Played" labels. The old check demanded
+  `n >= 1`, which made TRUMPET1 stop at block 8.
+
+  Geometry seen (28 bytes for an empty string): `i16 x1, i16, i16 y, u16 span (measures), i16 x2,
+  i16, i16 y, 00 01 00 01`, then the 10-byte terminator. ROLL1's "Written" item has two extra
+  leading zero bytes, so the parser keeps scanning for the terminator rather than using a fixed size.
+- **0x33 tuplet.** In 2.x the number is a length-prefixed string (`01 00 33` = "3") between the
+  26-byte header and the usual 40 bytes of geometry (ROLL1, SONYSM1). Without it SONYSM1 stopped
+  after 15 blocks.
+- **0x06 labelled line** (new type; ROLL1 m9 "slide"): `06 00 00 00`, 24 bytes of geometry, then
+  `u16 len` + string. Read and ignored for now.
+
+### Accidentals
+
+The note flag byte keeps 0x02 = "accidental follows" (2 bytes are still skipped), but the
+accidental kind is in flag bits 2–3: `0x42` sharp, `0x46` flat, `0x4a` natural. The two trailing
+bytes do not encode the kind here (TRUMPET1 has `04 04` after a sharp, a natural and a flat alike;
+ROLL1 has `c0 02` after a sharp). The 0x80 flag bit is clear on notes that carry an accidental
+and on some plain ones (ROLL1 0x41). The value (flag >> 2) & 3 = 3 has not been seen yet; it
+probably means double sharp or double flat and is reported as an unknown accidental.
+
+### Known gaps (2.x)
+
+- Unbracketed triplets (TRUMPET1, "Dotted" swing) are stored at 1/256-of-a-16th positions
+  (e.g. `3+255/256`). The onsets are right, but they aren't recognised as tuplets, so the parser
+  shortens the overlapping notes (TRUMPET1's 36 "Shortened an overlapping note" warnings).
+- The music-font glyph 0xdc (TRUMPET1 m17) is not mapped yet.
