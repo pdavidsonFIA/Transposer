@@ -9,7 +9,7 @@
  */
 import { Reader, hex } from './binary';
 import type {
-  Articulation, Clef, DynamicMark, Event, Lyric, Measure, NoteEvent, NoteType, Part,
+  Articulation, Clef, Direction, DynamicMark, Event, Harmony, Lyric, Measure, NoteEvent, NoteType, Part,
   Score, StaffMeasure, Step, TimeSignature,
 } from '../model/types';
 import { DIVISIONS } from '../model/types';
@@ -42,6 +42,12 @@ const SYMBOL_GLYPHS: Record<number, Articulation> = {
 };
 /** Music-font glyphs that map to MusicXML direction signs. */
 const SIGN_GLYPHS: Record<number, 'segno' | 'coda'> = { 0x85: 'segno', 0xe2: 'coda', 0xe3: 'coda' };
+/**
+ * 2.x note symbols (0x1a items). 0xbf is the "~" drawn under a note for an Irish roll (ROLL1 m1);
+ * MusicXML has no roll, and a turn is the usual stand-in. 0xc2/0xc3 (grace notes drawn as
+ * symbols) and 0xcd (a "u" shape, ROLL1 m2/m24) have no mapping yet.
+ */
+const OLD_SYMBOL_GLYPHS: Record<number, Articulation> = { 0xbf: 'turn' };
 
 // Item / sub-record types
 const T_SLUR = 0x04, T_TIE = 0x05, T_LINETEXT = 0x06, T_HAIRPIN = 0x07, T_LINE = 0x08, T_ITEM0E = 0x0e, T_TEXT = 0x12, T_DYNAMIC = 0x15,
@@ -66,6 +72,17 @@ interface RawItem {
   payload: Uint8Array;
   /** Hex key used to pair slurs at both ends */
   key: string;
+  /**
+   * Text-like items: horizontal anchor inside the measure, in 1/256 of a 16th note (u16 at +4).
+   * Old (2.x) files place chord symbols and texts by it; a value at the very end of the measure
+   * means "the start of the next measure".
+   */
+  anchor?: number;
+  /** Text-like items: text size (+12) and style word (+14) */
+  size?: number;
+  style?: number;
+  /** Ending / bracket geometry (old files): anchor of the start, measures spanned, anchor of the end */
+  span?: { startAnchor: number; measures: number; endAnchor: number };
 }
 
 interface RawNote {
@@ -168,7 +185,9 @@ export function parsePc(input: ArrayBuffer | Uint8Array, fileName?: string): Sco
     warnings.push(`Measure blocks (${blocks.length}) are not a multiple of the measure count (${measureCount}); some music may be missing.`);
   }
 
-  const score = buildScore(blocks, stik, staffCount, measureCount, pageTexts, warnings, version < 0x29);
+  // 2.x headers keep the playback tempo (bpm) at 0xe3; 0x20 files have one extra byte early on.
+  const tempo = version < 0x29 ? r.u8(0xe3 + (version === 0x20 ? 1 : 0)) : 0;
+  const score = buildScore(blocks, stik, staffCount, measureCount, pageTexts, warnings, version, tempo >= 30 && tempo <= 300 ? tempo : 0);
   score.source = { format: 'pc', fileName };
   return score;
 }
@@ -210,6 +229,7 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
   let q = p + 26;
   let text: string | undefined;
   let payload: Uint8Array;
+  let span: RawItem['span'];
   if (type === T_TEXT || type === T_LYRIC || type in TEXT_GEOMETRY_TAIL) {
     // Symbol-only text items (a music-font glyph such as a fermata or segno) carry no string.
     // They are recognised by the music-font marker in the style word at offset 14.
@@ -232,6 +252,12 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
       }
       if (end < 0) throw new Error(`could not find the end of an ending bracket at 0x${q.toString(16)}`);
       payload = r.slice(q, end);
+      if (version < 0x29 && end - 10 - 18 >= q && r.u32(end - 14) === 0x01000100) {
+        // 2.x geometry, read back from the terminator (a labelled bracket has 2 extra leading
+        // bytes): start anchor, x, y, measures spanned, end anchor, x, y, 00 01 00 01.
+        const e = end - 10;
+        span = { startAnchor: r.u16(e - 18), measures: r.u16(e - 12), endAnchor: r.u16(e - 10) };
+      }
       q = end;
     } else if (type in TEXT_GEOMETRY_TAIL) {
       payload = r.slice(q, q + TEXT_GEOMETRY_TAIL[type]);
@@ -249,7 +275,10 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
     payload = r.slice(q, q + tail);
     q += tail;
   }
-  return { item: { type, sub, x, y, font, charcode, text, payload, key: hex(payload) }, end: q };
+  return {
+    item: { type, sub, x, y, font, charcode, text, payload, key: hex(payload), anchor: r.u16(p + 4), size: r.u16(p + 12), style: r.u16(p + 14), span },
+    end: q,
+  };
 }
 
 function readItem(r: Reader, p: number, version: number): { item: RawItem; end: number } | null {
@@ -268,7 +297,7 @@ function readItem(r: Reader, p: number, version: number): { item: RawItem; end: 
     if (len > 1000) throw new Error(`implausible text length ${len} at 0x${(p + 28).toString(16)}`);
     const payload = r.slice(p + 4, p + 28);
     return {
-      item: { type, sub: r.u8(p + 1), x: r.i16(p + 4), y: r.i16(p + 6), font: 0, charcode: 0, text: r.latin1(p + 30, len), payload, key: hex(payload) },
+      item: { type, sub: r.u8(p + 1), x: r.i16(p + 6), y: r.i16(p + 8), font: 0, charcode: 0, text: r.latin1(p + 30, len), payload, key: hex(payload), anchor: r.u16(p + 4) },
       end: p + 30 + len,
     };
   }
@@ -405,7 +434,8 @@ interface StaffInfo {
 }
 
 function buildScore(blocks: RawBlock[], stik: StikRecord[], staffCount: number, measureCount: number,
-  pageTexts: PageText[], warnings: string[], useStikLength = false): Score {
+  pageTexts: PageText[], warnings: string[], version = 0x29, tempo = 0): Score {
+  const old = version < 0x29;
   const staffInfos: StaffInfo[] = [];
   for (let s = 0; s < staffCount; s++) {
     let hasLyrics = false, noteCount = 0;
@@ -427,20 +457,38 @@ function buildScore(blocks: RawBlock[], stik: StikRecord[], staffCount: number, 
     title: meta.title, subtitle: meta.subtitle, composer: meta.composer, lyricist: meta.lyricist,
     arranger: meta.arranger, parts: [], warnings, source: { format: 'pc' },
   };
+  // 2.x files print every staff of a multi-staff file as one bracketed system.
+  if (old && groups.length > 1) score.groupParts = true;
+  // 2.x templates leave empty measures after the music (SEIGE1 one, ROLL1 eight, SONNY1 eleven).
+  // They are not printed after a closing barline and carry nothing, so they are dropped.
+  const usedCount = old ? lastMeasureWithContent(blocks, staffCount, measureCount) + 1 : measureCount;
 
   for (let g = 0; g < groups.length; g++) {
     const grp = groups[g];
     const part: Part = { id: `P${g + 1}`, name: grp.name, staffCount: grp.staves.length, measures: [], grandStaff: grp.staves.length > 1 };
     const ctx = new PartContext(grp.staves.length);
-    ctx.useStikLength = useStikLength;
+    ctx.useStikLength = old;
+    ctx.old = old;
     ctx.headings = headings;
-    ctx.captureHeadings = !meta.title;
+    ctx.captureHeadings = !meta.title && !old;
     for (const t of [meta.title, meta.subtitle]) if (t) ctx.titleTexts.add(t.toLowerCase());
-    let displayNumber = firstMeasureNumber(stik);
-    for (let m = 0; m < measureCount; m++) {
+    let displayNumber = firstMeasureNumber(stik, old ? isShort(stik[0], blocks[grp.staves[0] * measureCount]) : undefined);
+    for (let m = 0; m < usedCount; m++) {
       const rec = stik[m];
       const staffBlocks = grp.staves.map((s) => blocks[s * measureCount + m]);
       const measure = buildMeasure(staffBlocks, rec, m, displayNumber, ctx, warnings);
+      if (old && measure.length < nominalLength(staffBlocks)) {
+        // A short bar that starts the piece or completes a bar split by a mid-bar repeat is a
+        // pickup: it does not count in the numbering, and it is only as long as what it holds
+        // (TRUMPET1 stores a quarter but prints, and means, an eighth-note pickup).
+        const prev = part.measures[part.measures.length - 1];
+        if (m === 0 || (prev && prev.length < nominalLength(grp.staves.map((s) => blocks[s * measureCount + m - 1])))) {
+          measure.implicit = true;
+          const end = contentEnd(measure);
+          if (end > 0 && end < measure.length) measure.length = end;
+        }
+      }
+      if (m === 0 && tempo && g === 0) measure.staves[0].directions.unshift({ start: 0, soundTempo: tempo, staff: 1 });
       part.measures.push(measure);
       displayNumber++;
       // Expand multi-measure rests into real measures so numbering stays aligned with the score.
@@ -460,9 +508,48 @@ function buildScore(blocks: RawBlock[], stik: StikRecord[], staffCount: number, 
   return score;
 }
 
-function firstMeasureNumber(stik: StikRecord[]): number {
+function firstMeasureNumber(stik: StikRecord[], pickup?: boolean): number {
+  if (pickup !== undefined) {
+    // 2.x: use the stored numbers when the file has them (ROLL1, SONYSM1 count from 0).
+    if (stik.length > 1 && stik[1].number === stik[0].number + 1) return stik[0].number;
+    return pickup ? 0 : 1;
+  }
   const n = stik[0]?.number ?? 1;
   return n === 0 ? 0 : 1;
+}
+
+/** Length the time signature gives a measure, from the first staff block that exists. */
+function nominalLength(staffBlocks: (RawBlock | undefined)[]): number {
+  const b = staffBlocks.find((x) => x);
+  const num = b?.timeNum ?? 4;
+  const den = DEN_CODES[b?.timeDenCode ?? 0x0a] ?? 4;
+  return Math.round(num * (4 / den) * DIVISIONS);
+}
+
+function isShort(rec: StikRecord | undefined, block: RawBlock | undefined): boolean {
+  return !!rec && rec.length16 > 0 && Math.round(rec.length16 * (DIVISIONS / 4)) < nominalLength([block]);
+}
+
+/** Where the last note or rest of a measure ends (0 if it holds only whole-measure rests). */
+function contentEnd(measure: Measure): number {
+  let end = 0;
+  for (const st of measure.staves) for (const ev of st.events) {
+    if (ev.kind === 'rest' && ev.measure) continue;
+    end = Math.max(end, ev.start + ev.duration);
+  }
+  return end;
+}
+
+/** Index of the last measure in which any staff has notes, rests or items. */
+function lastMeasureWithContent(blocks: RawBlock[], staffCount: number, measureCount: number): number {
+  for (let m = measureCount - 1; m > 0; m--) {
+    for (let s = 0; s < staffCount; s++) {
+      const b = blocks[s * measureCount + m];
+      if (!b) continue;
+      if (b.items.length || b.layers.some((v) => v.some((l) => l.notes.length || l.rests.length))) return m;
+    }
+  }
+  return 0;
 }
 
 interface StaffGroup { name: string; staves: number[] }
@@ -567,17 +654,32 @@ class PartContext {
   pendingForwardRepeat = false;
   /** Take measure lengths from the STIK records (2.x files) instead of the time signature */
   useStikLength = false;
+  /** 2.x file: texts are placed by their anchor, and chord symbols are recognised */
+  old = false;
+  /** Labelled bracket lines ("Written" / "Played"), placed once all measures exist */
+  brackets: { text: string; staff: number; placement: 'above' | 'below'; startMeasure: number; endMeasure: number }[] = [];
   constructor(staves: number) {
     for (let i = 0; i < staves; i++) { this.pendingSlurs.push(new Map()); this.tiedAlter.push(new Map()); this.lastClef.push(undefined); }
   }
   finish(part: Part, warnings: string[]): void {
+    const last = part.measures.length - 1;
     for (const e of this.endings) {
-      const startM = part.measures[e.startMeasure];
-      const endM = part.measures[Math.min(e.endMeasure, part.measures.length - 1)];
+      const startM = part.measures[Math.min(e.startMeasure, last)];
+      const endM = part.measures[Math.min(e.endMeasure, last)];
       if (!startM || !endM) continue;
       startM.leftBarline = { ...(startM.leftBarline ?? {}), ending: { number: e.number, type: 'start' } };
-      endM.rightBarline = { ...(endM.rightBarline ?? {}), ending: { number: e.number, type: e.number === 1 ? 'stop' : 'discontinue' } };
+      // A bracket that ends at a repeat sign is closed with a hook; an open-ended last ending is not.
+      const closed = e.number === 1 || endM.rightBarline?.repeat === 'backward';
+      endM.rightBarline = { ...(endM.rightBarline ?? {}), ending: { number: e.number, type: closed ? 'stop' : 'discontinue' } };
     }
+    this.brackets.forEach((b, i) => {
+      const startM = part.measures[Math.min(b.startMeasure, last)];
+      const endM = part.measures[Math.min(b.endMeasure, last)];
+      if (!startM || !endM) return;
+      const number = (i % 6) + 1;
+      startM.staves[b.staff]?.directions.push({ start: 0, placement: b.placement, words: b.text, style: 'bold', bracket: { type: 'start', number }, staff: b.staff + 1 });
+      endM.staves[b.staff]?.directions.push({ start: endM.length, placement: b.placement, bracket: { type: 'stop', number }, staff: b.staff + 1 });
+    });
     let dangling = 0;
     for (const m of this.pendingSlurs) dangling += m.size;
     if (dangling) warnings.push(`${dangling} slur(s) in ${part.name} had no matching end and were dropped.`);
@@ -609,15 +711,23 @@ function buildMeasure(staffBlocks: (RawBlock | undefined)[], rec: StikRecord, me
   const length = ctx.useStikLength && stikLength > 0 && stikLength < nominal ? stikLength : nominal;
   const measure: Measure = { number: displayNumber, staves: [], length };
   const timeKey = `${timeNum}/${timeDen}`;
-  if (ctx.lastTime !== timeKey) { measure.time = time; ctx.lastTime = timeKey; }
+  if (ctx.lastTime !== timeKey) {
+    // Every 4/4 sample of the 2.x files prints the C symbol.
+    if (ctx.old && timeNum === 4 && timeDen === 4) time.symbol = 'common';
+    measure.time = time; ctx.lastTime = timeKey;
+  }
   const key = first?.keyFifths ?? 0;
   if (ctx.lastKey !== key) { measure.key = key; ctx.lastKey = key; }
   // Barline codes: 1 double bar, 3 final, 5 forward repeat before the next measure, 6 backward repeat.
-  if (rec.barline === 3) measure.rightBarline = { style: 'light-heavy' };
-  else if (rec.barline === 1) measure.rightBarline = { style: 'light-light' };
-  else if (rec.barline === 6) measure.rightBarline = { style: 'light-heavy', repeat: 'backward' };
+  // 2.x files use both nibbles: the low one is this barline, a high 5 adds a forward repeat after
+  // it (0x56 = end one repeat and start the next); 0x66 is a plain backward repeat.
+  const bar = ctx.old ? rec.barline & 0x0f : rec.barline;
+  const forwardNext = bar === 5 || (ctx.old && rec.barline >> 4 === 5);
+  if (bar === 3) measure.rightBarline = { style: 'light-heavy' };
+  else if (bar === 1) measure.rightBarline = { style: 'light-light' };
+  else if (bar === 6) measure.rightBarline = { style: 'light-heavy', repeat: 'backward' };
   if (ctx.pendingForwardRepeat) { measure.leftBarline = { style: 'heavy-light', repeat: 'forward' }; ctx.pendingForwardRepeat = false; }
-  if (rec.barline === 5) ctx.pendingForwardRepeat = true;
+  if (forwardNext) ctx.pendingForwardRepeat = true;
 
   for (let si = 0; si < staffBlocks.length; si++) {
     const blk = staffBlocks[si];
@@ -663,9 +773,11 @@ function buildMeasure(staffBlocks: (RawBlock | undefined)[], rec: StikRecord, me
     ctx.tiedAlter[si] = newTied;
 
     // Measure-level items -> directions / slurs
-    for (const item of blk.items) {
+    for (const item of ctx.old ? mergeChordGlyphs(blk.items, warnings) : blk.items) {
       applyMeasureItem(item, sm, si, length, ctx, measureIndex, warnings);
     }
+    // 2.x items are stored in editing order; keep directions in time order (stable for ties).
+    if (ctx.old) sm.directions.sort((a, b) => a.start - b.start);
   }
   return measure;
 }
@@ -689,7 +801,7 @@ function convertLayer(layer: RawLayer, voice: number, staff: number, bottom: num
     const group = byStart.get(k)!;
     // Sort chord members bottom-up for MusicXML
     group.sort((a, b) => b.pos - a.pos);
-    const start = Math.round((k / 256) * (DIVISIONS / 4));
+    const start = Math.round(snapStart(k / 256) * (DIVISIONS / 4));
     group.forEach((raw, gi) => {
       const type = DUR_CODES[raw.dur] ?? 'quarter';
       if (!(raw.dur in DUR_CODES)) warnings.push(`Unknown duration code 0x${raw.dur.toString(16)}; using a quarter note.`);
@@ -725,7 +837,7 @@ function convertLayer(layer: RawLayer, voice: number, staff: number, bottom: num
         switch (sub.type) {
           case T_LYRIC: addLyric(ev, sub.text ?? ''); break;
           case T_SYMBOL: case T_TEMPO: case T_SYMBOL16: {
-            const a = SYMBOL_GLYPHS[sub.charcode];
+            const a = SYMBOL_GLYPHS[sub.charcode] ?? (ctx.old ? OLD_SYMBOL_GLYPHS[sub.charcode] : undefined);
             if (a) arts.push(a);
             else if (sub.type === T_TEMPO && sub.charcode === 0xb0) noteWords(ev, 'rit.');
             break;
@@ -738,9 +850,11 @@ function convertLayer(layer: RawLayer, voice: number, staff: number, bottom: num
       if (arts.length) ev.articulations = arts;
       // Beams (only meaningful on the first chord note)
       if (gi === 0 && raw.dur <= 0x09) {
-        if (!raw.beamPrev && raw.beamNext) ev.beam = 'begin';
-        else if (raw.beamPrev && raw.beamNext) ev.beam = 'continue';
-        else if (raw.beamPrev && !raw.beamNext) ev.beam = 'end';
+        // The beam links can sit on any member of a chord (TRUMPET1 m16 keeps them on the upper note).
+        const prev = group.some((n) => n.beamPrev), next = group.some((n) => n.beamNext);
+        if (!prev && next) ev.beam = 'begin';
+        else if (prev && next) ev.beam = 'continue';
+        else if (prev && !next) ev.beam = 'end';
       }
       noteEvents.push(ev);
       rawToEvent.set(raw, ev);
@@ -754,8 +868,23 @@ function convertLayer(layer: RawLayer, voice: number, staff: number, bottom: num
   }
   events.sort((a, b) => a.start - b.start || ((a.kind === 'note' && a.chord) ? 1 : 0) - ((b.kind === 'note' && b.chord) ? 1 : 0));
   detectTuplets(events, measureLength);
+  // 2.x files mark a printed tuplet with a 0x33 item; TRUMPET1's swing "triplets" have none and
+  // print as plain beamed eighths, so their tuplets are written without bracket or number.
+  if (ctx.old && !layer.notes.some((n) => n.subs.some((s) => s.type === T_TUPLET))) {
+    for (const ev of events) if (ev.tuplet) ev.tuplet.hidden = true;
+  }
   fixOverlaps(events, measureLength, warnings);
   return events;
+}
+
+/**
+ * Note starts are stored in 1/256 of a 16th, so triplet positions are rounded (1/3 -> 85/256) and
+ * PC sometimes stores a beat as 255/256 short of it (TRUMPET1: 3+255/256). Snap a start that lies
+ * within a few 256ths of a third-of-a-16th grid point onto it, so tuplets can be recognised.
+ */
+function snapStart(t16: number): number {
+  const g = Math.round(t16 * 12) / 12;
+  return Math.abs(g - t16) <= 3 / 256 ? g : t16;
 }
 
 function accidentalAlter(a: NonNullable<RawNote['accidental']>): number {
@@ -826,6 +955,7 @@ function applyMeasureItem(item: RawItem, sm: StaffMeasure, staffIndex: number, l
     }
     case T_TEXT: {
       const sign = SIGN_GLYPHS[item.charcode];
+      if (ctx.old && item.text && item.text.trim()) { applyOldText(item, sm, staffIndex, length, ctx); break; }
       if (item.text && item.text.trim()) {
         const text = item.text.trim();
         const credit = text.match(/^(Words|Lyrics|Text|Music|Composer|Melody|Tune|Arrangement|Arranged by|Arr\.?|Translation|Translated by|Copyright|©)\b/i);
@@ -878,7 +1008,23 @@ function applyMeasureItem(item: RawItem, sm: StaffMeasure, staffIndex: number, l
       break;
     }
     case T_ENDING: {
-      const fromText = parseInt((item.text ?? '').trim(), 10);
+      const label = (item.text ?? '').trim();
+      if (ctx.old && item.span) {
+        // 2.x: an anchor at the very end of the measure means the bracket starts in the next one
+        // (TRUMPET1's "2." is stored with the first ending's measure).
+        const endAnchor = Math.round((length * 1024) / DIVISIONS);
+        const startMeasure = measureIndex + (item.span.startAnchor >= endAnchor - 0x20 ? 1 : 0);
+        const endMeasure = measureIndex + Math.min(item.span.measures, 16);
+        if (label && !/^\d+\.?$/.test(label)) {
+          // A labelled bracket over a passage ("Written", "Played"), not a volta.
+          ctx.brackets.push({ text: label, staff: staffIndex, placement: place, startMeasure, endMeasure });
+          break;
+        }
+        const n = label ? parseInt(label, 10) : (item.charcode & 0xff) - 0x30;
+        if (n >= 1 && n <= 9) ctx.endings.push({ number: n, startMeasure, endMeasure: Math.max(startMeasure, endMeasure) });
+        break;
+      }
+      const fromText = parseInt(label, 10);
       const num = Number.isFinite(fromText) && fromText > 0 ? fromText : (item.charcode & 0xff) - 0x30;
       if (num >= 1 && num <= 9) {
         // The measure span is the small word that precedes the wide x coordinate in the geometry.
@@ -892,8 +1038,130 @@ function applyMeasureItem(item: RawItem, sm: StaffMeasure, staffIndex: number, l
       }
       break;
     }
+    case T_LINETEXT: {
+      // Labelled line ("slide" in ROLL1): keep the label as a text at its position.
+      const text = (item.text ?? '').trim();
+      if (text) sm.directions.push({ start: ctx.old ? onsetAt(item.anchor ?? 0, sm, length) : 0, placement: place, words: text, style: 'normal', staff: staffIndex + 1 });
+      break;
+    }
     default: break;
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2.x texts and chord symbols
+
+/**
+ * Snap a text anchor (1/256 of a 16th from the barline) to the note or rest it belongs to. PC's
+ * anchor is near the text's left edge: chord names under the staff start a little right of their
+ * note (SEIGE1: 8.25..10.8 for beat 3, 0.3..1.1 for beat 1), a centred one starts a little left
+ * (SONNY1: 7.4 for the note at 8). Take the nearest onset, counting a distance to the right of the
+ * anchor double, so SEIGE1's 9.1 goes to 8 and not to the eighth at 10.
+ */
+function onsetAt(anchor: number, sm: StaffMeasure, length: number): number {
+  const t = (anchor * DIVISIONS) / 1024;
+  let best = 0, bestCost = Infinity;
+  for (const ev of sm.events) {
+    if (ev.kind === 'note' && ev.chord) continue;
+    if (ev.kind === 'rest' && ev.measure) continue;
+    if (ev.start >= length) continue;
+    const cost = ev.start <= t ? t - ev.start : 2 * (ev.start - t);
+    if (cost < bestCost) { bestCost = cost; best = ev.start; }
+  }
+  return best;
+}
+
+/** Music-font glyphs that stand in for an accidental inside a chord symbol ("E" + 0xdc + "7" = Eb7). */
+const CHORD_GLYPHS: Record<number, string> = { 0xdc: 'b' };
+
+/**
+ * PC 2.x has no chord-symbol object: "Eb7" is the text "E 7" with a flat glyph laid over the
+ * space. Fold such a glyph into the text it overlaps so the chord can be read.
+ */
+function mergeChordGlyphs(items: RawItem[], warnings: string[]): RawItem[] {
+  const glyphs = items.filter((it) => it.type === T_TEXT && it.text === undefined && it.anchor !== undefined);
+  if (!glyphs.length) return items;
+  const dropped = new Set<RawItem>();
+  const out = items.map((it) => ({ ...it }));
+  for (const g of glyphs) {
+    const host = out.find((it) => it.type === T_TEXT && it.text?.includes(' ') && it.anchor !== undefined
+      && Math.abs(it.anchor - g.anchor!) <= 0x100 && Math.sign(it.y) === Math.sign(g.y));
+    if (!host) continue;
+    const acc = CHORD_GLYPHS[g.charcode];
+    if (acc === undefined) warnings.push(`Unknown music-font glyph 0x${g.charcode.toString(16)} inside the text "${host.text}"; left out.`);
+    host.text = host.text!.replace(' ', acc ?? '');
+    dropped.add(g);
+  }
+  return out.filter((_, i) => !dropped.has(items[i]));
+}
+
+const CHORD_RE = /^([A-Ga-g])([#b]?)((?:maj|min|m|dim|aug|sus|add|\+|°|o)?\d*(?:sus\d|add\d+|b5|#5)?)(?:\/([A-Ga-g])([#b]?))?$/;
+
+const CHORD_KINDS: Record<string, [string, string]> = {
+  // suffix (after any minor marker) -> [major-root kind, minor-root kind]
+  '': ['major', 'minor'], '7': ['dominant', 'minor-seventh'], 'maj7': ['major-seventh', 'major-minor'],
+  '6': ['major-sixth', 'minor-sixth'], '9': ['dominant-ninth', 'minor-ninth'], 'maj9': ['major-ninth', 'minor-ninth'],
+  '11': ['dominant-11th', 'minor-11th'], '13': ['dominant-13th', 'minor-13th'],
+  'dim': ['diminished', 'diminished'], 'o': ['diminished', 'diminished'], '°': ['diminished', 'diminished'],
+  'dim7': ['diminished-seventh', 'diminished-seventh'], 'o7': ['diminished-seventh', 'diminished-seventh'],
+  'aug': ['augmented', 'augmented'], '+': ['augmented', 'augmented'],
+  'sus': ['suspended-fourth', 'suspended-fourth'], 'sus4': ['suspended-fourth', 'suspended-fourth'],
+  'sus2': ['suspended-second', 'suspended-second'], '7b5': ['dominant', 'half-diminished'],
+};
+
+/**
+ * Read a text as a chord symbol, or return undefined. Folk-style lowercase roots are minor
+ * chords ("e" = E minor, "b" = B minor), as in SEIGE1 and SONYSM1.
+ */
+export function parseChordSymbol(text: string): Harmony | undefined {
+  const m = text.trim().match(CHORD_RE);
+  if (!m) return undefined;
+  const lower = m[1] === m[1].toLowerCase();
+  let suffix = m[3];
+  let minor = lower;
+  if (/^(min|m)(?!aj)/.test(suffix)) { minor = true; suffix = suffix.replace(/^(min|m)/, ''); }
+  const kinds = CHORD_KINDS[suffix];
+  const step = m[1].toUpperCase() as Step;
+  const alterOf = (a: string) => (a === '#' ? 1 : a === 'b' ? -1 : 0);
+  const h: Harmony = {
+    root: { step, alter: alterOf(m[2]) },
+    kind: kinds ? kinds[minor ? 1 : 0] : 'other',
+    text: (minor ? 'm' : '') + suffix,
+  };
+  if (m[4]) h.bass = { step: m[4].toUpperCase() as Step, alter: alterOf(m[5]) };
+  return h;
+}
+
+/** Style words of 2.x text items -> MusicXML font hints (7 bold: chords, section names; 0x0d italic). */
+function oldTextStyle(style: number): Direction['style'] {
+  if (style === 0x07) return 'bold';
+  if (style === 0x0d) return 'italic';
+  return 'normal';
+}
+
+function applyOldText(item: RawItem, sm: StaffMeasure, staffIndex: number, length: number, ctx: PartContext): void {
+  const text = item.text!.trim();
+  const lower = text.toLowerCase();
+  if (/^(Words|Lyrics|Text|Music|Composer|Melody|Tune|Arrangement|Arranged by|Arr\.?|Translation|Translated by|Copyright|©)\b/i.test(text)) {
+    ctx.credits.push(text);
+    return;
+  }
+  // The title uses its own text style (0x0c) in every sample; section names above a system
+  // ("Rattling Bog", "Variations") are ordinary bold text and stay with their measure.
+  if (item.style === 0x0c || (item.size ?? 0) >= 0x200) {
+    if (!ctx.titleTexts.has(lower)) ctx.headings.push({ text, size: Math.max(item.size ?? 0, 0x200) });
+    ctx.titleTexts.add(lower);
+    return;
+  }
+  if (ctx.titleTexts.has(lower)) return;
+  const start = onsetAt(item.anchor ?? 0, sm, length);
+  const placement = item.y < 0 ? 'above' : 'below';
+  const harmony = parseChordSymbol(text);
+  if (harmony) {
+    sm.directions.push({ start, placement, harmony, staff: staffIndex + 1 });
+    return;
+  }
+  sm.directions.push({ start, placement, words: text, style: oldTextStyle(item.style ?? 0), staff: staffIndex + 1 });
 }
 
 /** Detect tuplet groups from fractional start positions and assign time modifications. */

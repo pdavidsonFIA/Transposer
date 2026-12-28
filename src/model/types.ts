@@ -23,6 +23,8 @@ export interface Clef {
 export interface TimeSignature {
   beats: number;
   beatType: number;
+  /** Printed as a symbol instead of numbers (C for 4/4, ¢ for 2/2) */
+  symbol?: 'common' | 'cut';
 }
 
 /** Note durations are expressed in "divisions" per quarter note. */
@@ -37,6 +39,8 @@ export interface Tuplet {
   /** 'start' on the first note of the group, 'stop' on the last */
   start?: boolean;
   stop?: boolean;
+  /** Printed without bracket or number (PC 2.x swing "triplets" that have no tuplet mark) */
+  hidden?: boolean;
 }
 
 export interface Lyric {
@@ -114,7 +118,21 @@ export interface Direction {
   tempo?: { bpm: number; beatUnit: NoteType; dotted?: boolean; text?: string };
   /** Segno or coda sign shown with (or instead of) the words */
   sign?: 'segno' | 'coda';
+  /** Chord symbol at `start` */
+  harmony?: Harmony;
+  /** Start or end of a bracket line (e.g. a "Written" / "Played" span); `words` label the start */
+  bracket?: { type: 'start' | 'stop'; number: number };
+  /** Playback tempo without a printed metronome mark */
+  soundTempo?: number;
   staff?: number;
+}
+
+/** A chord symbol. `kind` is a MusicXML <kind> value; `text` is the suffix as printed (e.g. "7"). */
+export interface Harmony {
+  root: { step: Step; alter: number };
+  kind: string;
+  text: string;
+  bass?: { step: Step; alter: number };
 }
 
 export type BarlineStyle = 'regular' | 'light-light' | 'light-heavy' | 'heavy-light' | 'dotted';
@@ -135,6 +153,11 @@ export interface StaffMeasure {
 export interface Measure {
   /** Displayed measure number */
   number: number;
+  /**
+   * A short measure that does not count in the numbering: the pickup at the start, or the
+   * second half of a bar split by a mid-bar repeat (MusicXML `implicit="yes"`).
+   */
+  implicit?: boolean;
   /** Key signature in fifths, set when it (initially) appears or changes */
   key?: number;
   time?: TimeSignature;
@@ -173,6 +196,8 @@ export interface Score {
   arranger?: string;
   copyright?: string;
   parts: Part[];
+  /** Join all parts with one bracket and barlines drawn through the staves */
+  groupParts?: boolean;
   /** Warnings collected while parsing the source file */
   warnings: string[];
   source: { format: 'pc' | 'dorico' | 'musicxml'; fileName?: string };

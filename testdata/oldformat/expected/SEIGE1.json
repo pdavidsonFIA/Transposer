@@ -1,0 +1,13 @@
+{
+  "source": "Transcribed by hand from pdf/SEIGE1.pdf (Personal Composer's printout).",
+  "title": "Seige of Ennis",
+  "pickupQ": 0.5,
+  "measures": 79,
+  "parts": 1,
+  "keys": [2, 1, 2, 1],
+  "times": ["4/4"],
+  "barlines": { "forward": 0, "backward": 6, "double": 0, "final": 1 },
+  "endings": [],
+  "chords": "D A7 D A7 e A7 D A7 D A7 D A7 D  D A7 D A7 D A7 D A7 D  G C G D7 G C G D7 G  G D7 G D7 G D7 G D7 G D7 G D7 G  D A7 D A7 D  D G D A7 D G D A7 D  G D7 G D7 C D7 G D7 G D7 G  G C G D7 C G C e D7 G  G C G D7 C D7 G D7 G D7 G",
+  "texts": ["\"La Tempete\"", "Rattling Bog", "I'll tell my Ma", "Salmon Tails up the Water"]
+}

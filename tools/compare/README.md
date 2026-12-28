@@ -114,6 +114,56 @@ onsets are right.
 Debug dumps of the raw records: `python3 tools/compare/pcdump.py testdata/oldformat/pc/ROLL1.PC [maxBlocks]`
 (MUSE blocks, items, notes, rests) and `python3 tools/compare/stikdump.py <file>` (STIK records).
 
+## Structure check vs the printout
+
+`testdata/oldformat/expected/<NAME>.json` is transcribed by hand from PC's printout (`pdf/`):
+title, pickup length, measure count, staves, key and time sequence, barline counts (forward /
+backward repeat, double, final), volta numbers, every chord symbol in reading order, and the other
+texts. `structure.mjs` reads the same things from the MusicXML (barlines from the first part, chords
+and words from all parts; chords are compared as `Em`, `Bm`, `Eb7`, so the printed `e`/`b` match
+`<kind>minor</kind>`) and `npm run compare` adds a **STRUCT** column (checks passed) plus a
+`structure vs printout` block in each report. It runs for `--source baseline|omr` too. Chord
+*beats* are not in the expected files; check those on the renders.
+
+## Rendering for eyeballing
+
+```sh
+npm run render                      # every tools/compare/out/*.musicxml
+npm run render -- SEIGE1 TRUMPET1   # selected samples, or pass .musicxml paths
+```
+
+Verovio (the app's renderer, already a dependency) lays out A4 pages as SVG; headless Chrome
+(`google-chrome`, or `CHROME=...`) prints them to `out/render/<NAME>.pdf`, and pdftoppm adds
+`<NAME>-<page>.png`. Without Chrome you still get `<NAME>.html`. This shows the file as the app
+does, not as MuseScore does. MuseScore 4 ships as an AppImage; it can't be run in the agent's
+sandbox, but if `mscore`/`musescore` is on PATH (or `MSCORE=/path/to/mscore`), the script also
+writes `<NAME>.mscore.pdf` through MuseScore's own importer. To set it up as pete:
+download `MuseScore-Studio-*-x86_64.AppImage`, run it once with `--appimage-extract` and point
+`MSCORE` at the MuseScore binary in `squashfs-root/bin/` (`mscore4portable` in the 4.x AppImages;
+not tried here).
+
+## After the structure work (t_b8cad427)
+
+```
+FILE       FMT  MIDI  OUT  MATCH  MATCH%  PITCH  MISS  EXTRA  SEQ%  1ST-DIFF  MEAS  OMR-MEAS  OMR%  OMR-SEQ%  STRUCT  WARN  STRUCTURE DIFFS
+ROLL1     0x20    67   67     67    100%      0     0      0  100%         -    26        26  100%      100%   10/10     2
+SEIGE1    0x00   280  284    280    100%      0     0      0  100%         -    79        79   30%       95%   10/10     1
+SONNY1    0x00    42   42     42    100%      0     0      0  100%         -    17        26   24%      100%    9/10     1  differs: measures
+SONYSM1   0x20    82   82     82    100%      0     0      0  100%         -    18        18   67%      100%   10/10     1
+STARDOWN  0x00   210  210    210    100%      0     0      0  100%         -    19        19   97%       97%   10/10     1
+TRUMPET1  0x00   139  139    139    100%      0     0      0  100%         -    19        20   63%       90%   10/10     1
+```
+
+The baseline (`--source baseline`) passes 3-8 of the 10 checks per file, the OMR 5-9 (it has no
+chords or texts). Measure counts now match
+the printout everywhere except SONNY1 (17 vs 26: an empty system PC prints, see the gaps in
+`docs/pc-format.md`). The remaining warning per file is the format-version notice (ROLL1 also has
+one unmatched slur).
+
+Harness change: the first MIDI window is now always the stored pickup length when the output's
+first bar is a pickup, even if the output writes it shorter (TRUMPET1 prints, and now writes, an
+eighth-note pickup that PC stores and exports as a quarter).
+
 ## Adding samples
 
 Drop `NAME.PC` into `pc/` and the PC MIDI export `NAME.MID` into `midi/` (names are matched

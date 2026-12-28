@@ -83,7 +83,10 @@ npm run build    # production build in dist/
 layout errors.
 
 `npm run compare` scores the parser on old Personal Composer 2.x files (`testdata/oldformat/`)
-against the MIDI that Personal Composer itself exported. See [tools/compare/README.md](tools/compare/README.md).
+against the MIDI that Personal Composer itself exported, and checks the structure (pickups,
+repeats, endings, keys, chord symbols, texts) against a hand transcription of PC's printout.
+`npm run render` turns the results into PDFs for comparing by eye with `testdata/oldformat/pdf/`.
+See [tools/compare/README.md](tools/compare/README.md).
 
 ## Publishing on GitHub Pages
 

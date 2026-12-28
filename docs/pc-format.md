@@ -155,9 +155,89 @@ ROLL1 has `c0 02` after a sharp). The 0x80 flag bit is clear on notes that carry
 and on some plain ones (ROLL1 0x41). The value (flag >> 2) & 3 = 3 has not been seen yet; it
 probably means double sharp or double flat and is reported as an unknown accidental.
 
+### Structure: bars, repeats, endings
+
+- **Pickups and split bars.** A short STIK length (byte 1) at the start of the piece, or right after
+  another short bar (the second half of a bar split by a mid-bar repeat: SEIGE1 m8 = 3.5 beats
+  + m9 = half a beat), becomes an `implicit="yes"` measure. It is only as long as what it holds,
+  so TRUMPET1's stored quarter becomes the eighth-note pickup the page shows. The first short
+  part of a split bar stays a normal, irregular-length measure.
+- **Barline byte, both nibbles.** The low nibble is this bar's right barline as in 0x29 (1 double,
+  3 final, 5 forward repeat on the next bar, 6 backward repeat). A high nibble of 5 adds a forward
+  repeat on the next bar: 0x56 = `:||:` (SONYSM1 m8, TRUMPET1's 2nd ending). 0x66 is a plain
+  backward repeat (every repeat in SEIGE1). The old check compared the whole byte, so SEIGE1 kept
+  one of its six repeats.
+- **Ending / bracket geometry (0x30).** Read back from the terminator: `u16 start anchor, i16 x,
+  i16 y, u16 measures spanned, u16 end anchor, i16 x, i16 y, 00 01 00 01`. A start anchor at the
+  very end of the bar (TRUMPET1's "2." is stored in the 1st-ending bar with anchor 0x0fff) means
+  the bracket starts on the next bar. An empty or numeric label is a volta (number from the glyph
+  code); any other label ("Written", "Played" in ROLL1) is a bracket line over the passage and is
+  written as words + `<bracket>`. A volta that ends at a backward repeat is closed (`stop`).
+- **Trailing empty bars.** Templates leave empty measures after the music (SEIGE1 1, ROLL1 8,
+  STARDOWN 4, TRUMPET1 4, SONYSM1 1, SONNY1 11). Measures after the last one with any notes, rests
+  or items are dropped. PC printed none of them except SONNY1's (see gaps).
+- **Measure numbers.** Files that store numbers (ROLL1, SONYSM1) keep them (ROLL1's page counts
+  from 0); otherwise a pickup is 0 and the first full bar 1.
+- **Time signature.** 4/4 is written with `symbol="common"`: all four 4/4 samples print C.
+- **Tempo.** Header byte 0xe3 (0xe4 in 0x20 files, whose header is one byte longer from 0x1c on)
+  is the playback tempo in bpm (SEIGE1 90, TRUMPET1 120; it matches PC's MIDI export). It is
+  written as `<sound tempo>` only, since PC does not print it.
+
+### Texts and chord symbols
+
+PC 2.x has no chord-symbol object: chords are ordinary 0x12 texts ("D", "A7", "e"), usually below
+the staff. Every text item's header has a **time anchor** at +4: u16 in 1/256 of a 16th from the
+barline (e.g. 0x0840 = beat 3 in 4/4). It sits near the text's left edge, so it lies a little after
+the note for a left-aligned chord (SEIGE1: 8.25-10.8 for beat 3) and a little before it for a centred
+one (SONNY1: 7.4 for a note at 8). The parser snaps it to the nearest note/rest onset, with a
+distance to the right counted double. y < 0 is above the staff.
+
+Texts are classified by the style word at +14 (an index into the file's text styles):
+
+| style | used for | becomes |
+| --- | --- | --- |
+| 0x0c | the title (all six files) | score title (largest one) |
+| 0x07 | chords, section names ("Rattling Bog"), "Variations" | `<harmony>` if the text parses as a chord, else bold `<words>` |
+| 0x0d | SONNY1's italic chords | `<harmony>` / italic words |
+| 0x11 | small plain text ("Dotted") | plain `<words>` |
+
+A text is a chord if it matches root (A-G, a-g), optional `#`/`b`, a suffix (`7`, `m`, `maj7`,
+`dim`, `sus4`, ...) and an optional `/bass`. Lowercase roots are minor (folk usage: SEIGE1 "e",
+SONYSM1 "b"). An accidental inside a chord is a separate music-font glyph laid over a space in the
+text: TRUMPET1's "E♭7" is the text `"E 7"` plus glyph 0xdc at the same anchor; the parser folds
+known glyphs into the text (0xdc = flat). Chord roots are transposed with the notes.
+
+The 0x06 labelled line ("slide") becomes words at its anchor.
+
+### Notes
+
+- Starts are snapped to a third-of-a-16th grid when within 3/256 of it (`3+255/256` -> 4), so
+  TRUMPET1's swing triplets are recognised as tuplets. Their layers carry no 0x33 tuplet item, and
+  the page prints them as plain beamed eighths, so they are written with `bracket="no"
+  show-number="none"`.
+- Beam links (+24/+26) can sit on any member of a chord (TRUMPET1 m16 keeps them on the upper
+  note); the beam is taken from the whole chord.
+- Note symbol 0xbf (0x1a item) is the "~" of an Irish roll (ROLL1 m1); it is written as a turn.
+
+### Staves and parts
+
+Each staff becomes its own part (SONNY1 3, STARDOWN 4; no piano pairs in the samples), joined with
+one bracket and through-barlines as printed (`score.groupParts`). The 2.x header has no staff
+names and no transposition: TRUMPET1's header region is byte-identical to SEIGE1's, and its MIDI
+export is at the printed pitch. "Trumpet Hornpipe" is a fiddle tune, not a trumpet part, so no
+transposition is written. The staff records (40 bytes each, ending just before `STIK`) start
+with 0x40/0x60/0x20 for the top/middle/bottom staff of a bracket; the parser does not read them yet.
+
 ### Known gaps (2.x)
 
-- Unbracketed triplets (TRUMPET1, "Dotted" swing) are stored at 1/256-of-a-16th positions
-  (e.g. `3+255/256`). The onsets are right, but they aren't recognised as tuplets, so the parser
-  shortens the overlapping notes (TRUMPET1's 36 "Shortened an overlapping note" warnings).
-- The music-font glyph 0xdc (TRUMPET1 m17) is not mapped yet.
+- SONNY1 prints 26 bars, the parser writes 17. Bars 17-25 are an empty system that PC prints and
+  the file stores like the two empty bars after it that PC does not print. Nothing in the records
+  read so far tells them apart (the block header's byte 3 is 0xf0 on 17-25 and 0 on 26-27, also
+  0xf0 on bars 0 and 9, meaning unknown).
+- SONNY1 bar 0 is a full 4/4 bar whose half rest PC hides; the rest is written visibly.
+- ROLL1's grace notes are drawn as music-font symbols (0x1a glyphs 0xc2/0xc3 with offsets), not
+  stored as notes, and are lost. The "u" symbol 0xcd (ROLL1 m2, m24) is not mapped.
+- Chord placement is checked in order (all 128 printed chords match), but the beat only by eye on
+  the renders; a chord between two close notes could snap to the wrong one.
+- Section names stay as bold words on their bar; they are not turned into rehearsal marks.
+- Staff names, MIDI programs and part brackets are not read from the header staff records.

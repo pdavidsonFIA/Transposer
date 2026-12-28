@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { readMidi } from './midi.mjs';
 import { readMusicXml } from './musicxml.mjs';
 import { lcsLength, midiTimeline, matchMeasure, pitchName } from './match.mjs';
+import { checkStructure, readStructure } from './structure.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
@@ -88,12 +89,13 @@ function stikFirstLengthQ(b) {
 /** Per-measure comparison: the MIDI timeline is cut at the candidate's own barlines. */
 function score(tl, doc) {
   const cand = doc.notes.filter((n) => !n.grace && !n.tieCont);
-  // Measure windows on the MIDI timeline. A candidate that writes the pickup as a full bar is
-  // still given a pickup-length window, so one padding difference does not shift every later bar.
+  // Measure windows on the MIDI timeline. A candidate that writes the pickup as a full bar, or
+  // shorter than PC stored it (TRUMPET1: printed eighth, stored quarter), is still given the
+  // stored pickup-length window, so one pickup difference does not shift every later bar.
   const win = [];
   let start = 0;
   doc.measures.forEach((m, i) => {
-    const len = i === 0 && tl.pickupQ > 0 && m.lengthQ > tl.pickupQ + 1e-6 ? tl.pickupQ : m.lengthQ;
+    const len = i === 0 && tl.pickupQ > 0 && (m.lengthQ > tl.pickupQ + 1e-6 || m.lengthQ < m.nominalQ - 1e-6) ? tl.pickupQ : m.lengthQ;
     win.push({ startQ: start, lengthQ: len });
     start += len;
   });
@@ -201,6 +203,14 @@ for (const stem of stems) {
   }
   const doc = xml ? readMusicXml(xml) : null;
   const omr = omrPath ? readMusicXml(readFileSync(omrPath, 'utf8')) : null;
+  // Structure vs PC's printout (hand-transcribed expected/<NAME>.json): repeats, endings, keys,
+  // chords, texts. Checked for whatever source is being scored.
+  const expPath = findFile('expected', stem, ['json']);
+  let structChecks = null;
+  if (xml && expPath) {
+    structChecks = checkStructure(readStructure(xml), JSON.parse(readFileSync(expPath, 'utf8')));
+    row.struct = { pass: structChecks.filter((c) => c.ok).length, total: structChecks.length, failed: structChecks.filter((c) => !c.ok).map((c) => c.name) };
+  }
 
   // Pickup length used to cut the MIDI. PC's MIDI export follows the length stored in the first
   // STIK record (byte 1, in 16ths), which can differ from what is printed: TRUMPET1 prints an
@@ -240,6 +250,10 @@ for (const stem of stems) {
   if (omr) L.push(`omr:  ${row.omrMeasures} measures, keys ${row.omrKeys.join(',') || '-'}, per-measure match ${row.omrMatch}/${row.midi}`);
   if (row.error) L.push(`ERROR: ${row.error}`);
   for (const w of row.warnings) L.push(`parser warning: ${w}`);
+  if (structChecks) {
+    L.push(`structure vs printout (expected/${basename(expPath)}): ${row.struct.pass}/${row.struct.total} checks pass`);
+    for (const c of structChecks) L.push(`  ${c.ok ? 'ok  ' : 'DIFF'} ${c.name.padEnd(9)} ${c.detail}`);
+  }
   if (detail) {
     const s = detail.summary;
     L.push(`out:  ${s.notesAll} notes (${s.tieCont} tie continuations, ${s.grace} grace notes excluded) in ${s.measures} measures; pickup ${fmtQ(s.pickup)}q; keys ${s.keys.join(',') || '-'}; times ${s.times.join(',') || '-'}; inner bars with off-nominal length: ${s.offBars}`);
@@ -254,7 +268,7 @@ for (const stem of stems) {
 
 // ---- summary table
 const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '-');
-const header = ['FILE', 'FMT', 'MIDI', 'OUT', 'MATCH', 'MATCH%', 'PITCH', 'MISS', 'EXTRA', 'SEQ%', '1ST-DIFF', 'MEAS', 'OMR-MEAS', 'OMR%', 'OMR-SEQ%', 'WARN', 'FIRST PARSER PROBLEM'];
+const header = ['FILE', 'FMT', 'MIDI', 'OUT', 'MATCH', 'MATCH%', 'PITCH', 'MISS', 'EXTRA', 'SEQ%', '1ST-DIFF', 'MEAS', 'OMR-MEAS', 'OMR%', 'OMR-SEQ%', 'STRUCT', 'WARN', 'FIRST PARSER PROBLEM / STRUCTURE DIFFS'];
 const table = rows.map((r) => [
   r.file,
   r.fmt == null ? '-' : `0x${r.fmt.toString(16).padStart(2, '0')}`,
@@ -271,8 +285,9 @@ const table = rows.map((r) => [
   r.omrMeasures ?? '-',
   r.omrMatch == null ? '-' : pct(r.omrMatch, r.midi),
   r.omrSeq == null ? '-' : pct(r.omrSeq, r.midi),
+  r.struct ? `${r.struct.pass}/${r.struct.total}` : '-',
   r.warnings.length,
-  (r.error ?? r.warnings.find((w) => /Failed|stopped|bracket|not a multiple/i.test(w)) ?? '').slice(0, 60),
+  (r.error ?? r.warnings.find((w) => /Failed|stopped|bracket|not a multiple/i.test(w)) ?? (r.struct?.failed.length ? `differs: ${r.struct.failed.join(', ')}` : '')).slice(0, 60),
 ]);
 const widths = header.map((h, i) => Math.max(h.length, ...table.map((t) => String(t[i]).length)));
 const fmtRow = (cells) => cells.map((c, i) => (i === 0 || i === header.length - 1 ? String(c).padEnd(widths[i]) : String(c).padStart(widths[i]))).join('  ').trimEnd();

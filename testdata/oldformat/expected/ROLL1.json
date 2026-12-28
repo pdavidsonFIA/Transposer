@@ -1,0 +1,13 @@
+{
+  "source": "Transcribed by hand from pdf/ROLL1.pdf (Personal Composer's printout). No title; the bold headings are section names. Measures are numbered from 0 on the page.",
+  "title": "",
+  "pickupQ": 0,
+  "measures": 26,
+  "parts": 1,
+  "keys": [1],
+  "times": ["3/8", "6/8", "2/4"],
+  "barlines": { "forward": 0, "backward": 0, "double": 0, "final": 0 },
+  "endings": [],
+  "chords": "",
+  "texts": ["Short Roll (triple time) Cut + Tap", "Written", "Played", "Variations", "slide", "Practice", "etc.", "Roll (duple time)", "Written", "Played"]
+}

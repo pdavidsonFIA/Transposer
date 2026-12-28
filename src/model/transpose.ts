@@ -1,4 +1,4 @@
-import type { Part, Score } from './types';
+import type { Part, Pitch, Score } from './types';
 import { intervalBetweenKeys, midiNumber, simplifyInterval, transposeKey, transposePitch, type Interval } from './pitch';
 import type { Instrument } from './instruments';
 
@@ -50,10 +50,21 @@ export function transposeScore(score: Score, interval: PartInterval): Score {
             delete ev.accidental;
           }
         }
+        for (const d of st.directions) {
+          if (!d.harmony) continue;
+          d.harmony.root = transposeStep(d.harmony.root, iv);
+          if (d.harmony.bass) d.harmony.bass = transposeStep(d.harmony.bass, iv);
+        }
       }
     }
   });
   return out;
+}
+
+/** Transpose a chord-symbol root or bass (a pitch class, spelled). */
+function transposeStep(p: { step: Pitch['step']; alter: number }, iv: Interval): { step: Pitch['step']; alter: number } {
+  const t = transposePitch({ step: p.step, alter: p.alter, octave: 4 }, iv);
+  return { step: t.step, alter: t.alter };
 }
 
 /** Every written pitch of a part after `iv`, as MIDI numbers, for range checks. */

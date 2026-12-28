@@ -1,0 +1,13 @@
+{
+  "source": "Transcribed by hand from pdf/TRUMPET1.pdf (Personal Composer's printout). The PDF shows an eighth-note pickup; the file stores a quarter.",
+  "title": "Trumpet Hornpipe",
+  "pickupQ": 0.5,
+  "measures": 19,
+  "parts": 1,
+  "keys": [1],
+  "times": ["4/4"],
+  "barlines": { "forward": 2, "backward": 3, "double": 0, "final": 0 },
+  "endings": [1, 2],
+  "chords": "G D  G D D7 D  D e C D  G G7 C Eb7 G D7 G",
+  "texts": ["Dotted"]
+}

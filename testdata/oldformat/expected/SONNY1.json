@@ -1,0 +1,13 @@
+{
+  "source": "Transcribed by hand from pdf/SONNY1.pdf (Personal Composer's printout). The first bar is a full 4/4 bar whose rests PC hides, so it looks like a pickup but is not one. The page shows 26 bars (17 with music, then an empty system of 9); the file has 28.",
+  "title": "Sonny",
+  "pickupQ": 0,
+  "measures": 26,
+  "parts": 3,
+  "keys": [1],
+  "times": ["4/4"],
+  "barlines": { "forward": 0, "backward": 0, "double": 0, "final": 0 },
+  "endings": [],
+  "chords": "G C D C G D7",
+  "texts": []
+}

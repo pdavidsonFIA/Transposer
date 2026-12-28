@@ -37,9 +37,12 @@ export function writeMusicXml(score: Score, opts: WriteOptions = {}): string {
   if (score.composer) out.push(`  <credit page="1"><credit-type>composer</credit-type><credit-words default-x="1130" default-y="1400" justify="right" valign="bottom" font-size="10">${esc(score.composer)}</credit-words></credit>`);
   if (score.lyricist) out.push(`  <credit page="1"><credit-type>lyricist</credit-type><credit-words default-x="70" default-y="1400" justify="left" valign="bottom" font-size="10">${esc(score.lyricist)}</credit-words></credit>`);
   out.push('  <part-list>');
+  const grouped = !!score.groupParts && score.parts.length > 1;
+  if (grouped) out.push('    <part-group type="start" number="1"><group-symbol>bracket</group-symbol><group-barline>yes</group-barline></part-group>');
   for (const part of score.parts) {
     out.push(`    <score-part id="${part.id}"><part-name print-object="no">${esc(part.name)}</part-name>${part.abbreviation ? `<part-abbreviation print-object="no">${esc(part.abbreviation)}</part-abbreviation>` : ''}</score-part>`);
   }
+  if (grouped) out.push('    <part-group type="stop" number="1"/>');
   out.push('  </part-list>');
   for (const part of score.parts) writePart(out, part);
   out.push('</score-partwise>');
@@ -54,7 +57,7 @@ function writePart(out: string[], part: Part): void {
     const attrs: string[] = [];
     if (firstMeasure) attrs.push(`      <divisions>${DIVISIONS}</divisions>`);
     if (measure.key !== undefined) attrs.push(`      <key><fifths>${measure.key}</fifths><mode>major</mode></key>`);
-    if (measure.time) attrs.push(`      <time><beats>${measure.time.beats}</beats><beat-type>${measure.time.beatType}</beat-type></time>`);
+    if (measure.time) attrs.push(`      <time${measure.time.symbol ? ` symbol="${measure.time.symbol}"` : ''}><beats>${measure.time.beats}</beats><beat-type>${measure.time.beatType}</beat-type></time>`);
     if (firstMeasure && part.staffCount > 1) attrs.push(`      <staves>${part.staffCount}</staves>`);
     if (firstMeasure && part.transpose) attrs.push(transposeXml(part.transpose));
     measure.staves.forEach((st, i) => {
@@ -68,7 +71,7 @@ function writePart(out: string[], part: Part): void {
       attrs.push(`      <measure-style><multiple-rest>${measure.multiRest}</multiple-rest></measure-style>`);
       multiRestRemaining = measure.multiRest;
     }
-    out.push(`    <measure number="${measure.number}">`);
+    out.push(`    <measure number="${measure.number}"${measure.implicit ? ' implicit="yes"' : ''}>`);
     if (measure.leftBarline) {
       const b = measure.leftBarline;
       out.push(`      <barline location="left">${b.style ? `<bar-style>${b.style}</bar-style>` : ''}${b.ending ? `<ending number="${b.ending.number}" type="${b.ending.type}"/>` : ''}${b.repeat ? `<repeat direction="${b.repeat}"/>` : ''}</barline>`);
@@ -136,7 +139,7 @@ function writeMeasureContent(out: string[], measure: Measure, part: Part): void 
   const allDirections: { dir: Direction; staff: number }[] = [];
   measure.staves.forEach((st, si) => { for (const d of st.directions) allDirections.push({ dir: d, staff: si + 1 }); });
   const startDirections = allDirections.filter((d) => d.dir.start === 0);
-  const endDirections = allDirections.filter((d) => d.dir.start > 0);
+  const laterDirections = allDirections.filter((d) => d.dir.start > 0);
   // "about ♩ = 86": merge a words direction into a tempo direction in the same measure
   const tempoDir = startDirections.find((d) => d.dir.tempo);
   if (tempoDir) {
@@ -152,7 +155,19 @@ function writeMeasureContent(out: string[], measure: Measure, part: Part): void 
       if (!voices.has(ev.voice)) voices.set(ev.voice, []);
       voices.get(ev.voice)!.push(ev);
     }
-    for (const [, events] of [...voices.entries()].sort((a, b) => a[0] - b[0])) {
+    // Directions later in the measure are written into the staff's first voice, right before the
+    // event they belong to (with a negative <offset> if they fall inside the previous one), so a
+    // chord symbol or a text lands on its beat instead of piling up at the barline.
+    const later = laterDirections.filter((d) => d.staff === si + 1).sort((a, b) => a.dir.start - b.dir.start);
+    let li = 0;
+    const flush = (upTo: number, pos: number, inclusive: boolean) => {
+      while (li < later.length && (inclusive ? later[li].dir.start <= upTo : later[li].dir.start < upTo)) {
+        writeDirection(out, later[li].dir, later[li].staff, part, later[li].dir.start - pos);
+        li++;
+      }
+    };
+    const sortedVoices = [...voices.entries()].sort((a, b) => a[0] - b[0]);
+    sortedVoices.forEach(([, events], vi) => {
       if (!first || cursor > 0) {
         if (cursor > 0) { out.push(`      <backup><duration>${cursor}</duration></backup>`); cursor = 0; }
       }
@@ -164,14 +179,20 @@ function writeMeasureContent(out: string[], measure: Measure, part: Part): void 
           out.push(`      <forward><duration>${ev.start - pos}</duration></forward>`);
           pos = ev.start;
         }
+        if (vi === 0 && !isChord) flush(ev.start, pos, true);
         writeEvent(out, ev, si + 1, part, acc.get(ev as NoteEvent));
         if (!isChord) pos = ev.start + ev.duration;
       }
+      if (vi === 0) flush(Infinity, pos, true);
       cursor = pos;
+    });
+    // A staff without events still gets its directions.
+    if (li < later.length) {
+      if (cursor > 0) { out.push(`      <backup><duration>${cursor}</duration></backup>`); cursor = 0; }
+      flush(Infinity, 0, true);
     }
   });
   if (cursor < measure.length) { out.push(`      <forward><duration>${measure.length - cursor}</duration></forward>`); cursor = measure.length; }
-  for (const d of endDirections) writeDirection(out, d.dir, d.staff, part);
 }
 
 function currentKey(measure: Measure, part: Part): number {
@@ -181,9 +202,17 @@ function currentKey(measure: Measure, part: Part): number {
   return 0;
 }
 
-function writeDirection(out: string[], d: Direction, staff: number, part: Part): void {
+function writeDirection(out: string[], d: Direction, staff: number, part: Part, offset = 0): void {
   const place = d.placement ? ` placement="${d.placement}"` : '';
-  const staffEl = part.staffCount > 1 ? `<staff>${staff}</staff>` : '';
+  const offsetEl = offset ? `<offset>${offset}</offset>` : '';
+  const staffEl = `${offsetEl}${part.staffCount > 1 ? `<staff>${staff}</staff>` : ''}`;
+  if (d.harmony) {
+    const h = d.harmony;
+    const alter = (a: number) => (a ? `<root-alter>${a}</root-alter>` : '');
+    const bass = h.bass ? `<bass><bass-step>${h.bass.step}</bass-step>${h.bass.alter ? `<bass-alter>${h.bass.alter}</bass-alter>` : ''}</bass>` : '';
+    out.push(`      <harmony${place}><root><root-step>${h.root.step}</root-step>${alter(h.root.alter)}</root><kind text="${esc(h.text)}">${h.kind}</kind>${bass}${staffEl}</harmony>`);
+  }
+  if (d.soundTempo) out.push(`      <sound tempo="${d.soundTempo}"/>`);
   if (d.dynamic) {
     out.push(`      <direction${place}><direction-type><dynamics><${d.dynamic}/></dynamics></direction-type>${staffEl}<sound dynamics="${dynamicVelocity(d.dynamic)}"/></direction>`);
   }
@@ -195,7 +224,10 @@ function writeDirection(out: string[], d: Direction, staff: number, part: Part):
   }
   if (d.words) {
     const style = d.style === 'bold-italic' ? ' font-weight="bold" font-style="italic"' : d.style === 'bold' ? ' font-weight="bold"' : d.style === 'normal' ? '' : ' font-style="italic"';
-    out.push(`      <direction${place}><direction-type><words${style}>${esc(d.words)}</words></direction-type>${staffEl}</direction>`);
+    const bracket = d.bracket ? `<direction-type><bracket type="${d.bracket.type}" number="${d.bracket.number}" line-end="down"/></direction-type>` : '';
+    out.push(`      <direction${place}><direction-type><words${style}>${esc(d.words)}</words></direction-type>${bracket}${staffEl}</direction>`);
+  } else if (d.bracket) {
+    out.push(`      <direction${place}><direction-type><bracket type="${d.bracket.type}" number="${d.bracket.number}" line-end="down"/></direction-type>${staffEl}</direction>`);
   }
   if (d.tempo) {
     const unit = d.tempo.beatUnit;
@@ -259,7 +291,7 @@ function writeEvent(out: string[], ev: Event, staff: number, part: Part, acc?: A
 function tupletNotation(ev: Event, inner = false): string {
   if (!ev.tuplet) return '';
   const els: string[] = [];
-  if (ev.tuplet.start) els.push('<tuplet type="start" bracket="yes"/>');
+  if (ev.tuplet.start) els.push(ev.tuplet.hidden ? '<tuplet type="start" bracket="no" show-number="none"/>' : '<tuplet type="start" bracket="yes"/>');
   if (ev.tuplet.stop) els.push('<tuplet type="stop"/>');
   if (!els.length) return '';
   return inner ? els.join('') : `<notations>${els.join('')}</notations>`;

@@ -1,0 +1,13 @@
+{
+  "source": "Transcribed by hand from pdf/SONYSM1.pdf (Personal Composer's printout). All chord names sit below their staff, so on the page some look like they belong to the next system.",
+  "title": "Sony's Mazurka",
+  "pickupQ": 1,
+  "measures": 18,
+  "parts": 1,
+  "keys": [2],
+  "times": ["3/4"],
+  "barlines": { "forward": 1, "backward": 2, "double": 0, "final": 0 },
+  "endings": [],
+  "chords": "D G A7 D A7 D  D e b A7 D e b A7 D",
+  "texts": []
+}

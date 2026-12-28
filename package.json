@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "compare": "node tools/compare/compare.mjs"
+    "compare": "node tools/compare/compare.mjs",
+    "render": "node tools/compare/render.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",
