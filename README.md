@@ -70,6 +70,54 @@ woodwinds, brass, pitched percussion, keyboards, strings and voices.
 - The exported MusicXML carries a `<transpose>` element, so MuseScore, Dorico, Finale and Sibelius
   know the part is a transposing one and can switch it to concert pitch themselves.
 
+## Converting a whole library
+
+`npm run batch` converts a folder of `.pc` files to MusicXML from the command line, without the
+browser. It uses the same conversion path as the app.
+
+```bash
+export PATH=$HOME/.local/opt/node22/bin:$PATH     # Node >= 20.19 (Vite 8); see tools/compare/README.md
+npm run batch -- ~/music/pc ~/music/musicxml
+npm run batch -- ~/music/pc ~/music/musicxml --midi ~/music/pc-midi   # also check notes against PC's MIDI
+```
+
+- Every `.pc` / `.PC` under the input folder is converted to `<output>/<same sub-folder>/<name>.musicxml`.
+  Spaces, umlauts and 8.3 upper-case names are fine. File names that aren't UTF-8 (Latin-1 names
+  from old DOS/Windows disks) are read as Windows-1252 for the output name. If two inputs would
+  map to the same output name (`FOO.PC` and `foo.pc`), the second gets ` (2)`.
+- A bad file never stops the run. Each file is converted in a worker thread. A file that throws,
+  hangs (`--timeout`, default 60 s) or runs out of memory is reported as failed, and the batch
+  carries on.
+- Three files go into the output folder:
+  - `batch-report.csv`: one row per file, worst first. The columns are `status` (ok/warn/fail),
+    `severity` (ok, warn, warn (music lost), fail), `format` (header byte 0x1b) and `version`, then
+    `title`, `parts`, `staves`, `measures`, `notes`, the warning count with the first three
+    warnings, `error` and `signature`. With `--midi` it also has `midi_file`, `midi_notes`,
+    `midi_match_pct`, `midi_seq_pct` and `midi_first_diff`.
+  - `batch-summary.md`: status and format counts, then **problems by signature**. Messages are
+    grouped once offsets, numbers, quoted text and hex dumps are blanked out. Each group shows the
+    number of files it affects, so you can see which parser fix helps the most files. After that
+    comes the list of files that need attention. A shorter version is printed at the end of the
+    run (`--top N` rows per table).
+  - `.batch-state.jsonl`: resume state.
+- **Status:**
+  - `fail`: no usable MusicXML. The cause is an error, a timeout, not being a PC file, or the
+    parser giving up before reading a single note.
+  - `warn (music lost)`: the parser stopped early or skipped measure blocks.
+  - `warn`: any other parser warning, such as an unknown glyph or a shortened overlapping note.
+  - `ok`: no warnings except the "format version differs from 0x29" notice that every 2.x file
+    gets.
+- **Resumable.** A second run reuses a file's result when the input file (size and mtime), its
+  MIDI file, the converter sources (`src/pc`, `src/model`, `src/musicxml`, `tools/batch`) and the
+  output file are all unchanged. So after a parser fix, only a plain rerun is needed. A run that
+  was interrupted picks up where it stopped. `--force` redoes everything.
+- **`--midi DIR`**: when Personal Composer's own MIDI export of a file exists in DIR, the batch
+  runs the note comparison from `npm run compare` and records the per-measure match % and the
+  pitch-sequence %. Names are matched case-insensitively, the same sub-folder first, then a
+  unique file name anywhere in DIR.
+- Other options: `--jobs N` (default min(4, CPUs)), `--tol Q` (onset tolerance of the MIDI check),
+  `-v` (print every file that isn't ok as it finishes), `-q` (no progress lines).
+
 ## Developing
 
 ```bash

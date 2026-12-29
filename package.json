@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "compare": "node tools/compare/compare.mjs",
-    "render": "node tools/compare/render.mjs"
+    "render": "node tools/compare/render.mjs",
+    "batch": "node tools/batch/batch.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",

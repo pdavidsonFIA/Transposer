@@ -164,6 +164,12 @@ Harness change: the first MIDI window is now always the stored pickup length whe
 first bar is a pickup, even if the output writes it shorter (TRUMPET1 prints, and now writes, an
 eighth-note pickup that PC stores and exports as a quarter).
 
+## Shared scoring code
+
+The per-measure scoring (`score`, `midiPickupQ`) lives in `score.mjs`, so the batch converter
+(`npm run batch -- <in> <out> --midi <dir>`, see the main README) can run the same MIDI check on a
+whole library through `compareWithMidi(pcBytes, xml, midiBytes)`.
+
 ## Adding samples
 
 Drop `NAME.PC` into `pc/` and the PC MIDI export `NAME.MID` into `midi/` (names are matched

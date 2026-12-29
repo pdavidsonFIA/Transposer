@@ -14,7 +14,8 @@ import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readMidi } from './midi.mjs';
 import { readMusicXml } from './musicxml.mjs';
-import { lcsLength, midiTimeline, matchMeasure, pitchName } from './match.mjs';
+import { midiTimeline, pitchName } from './match.mjs';
+import { score, pickupOf, midiPickupQ } from './score.mjs';
 import { checkStructure, readStructure } from './structure.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -70,88 +71,6 @@ if (opt.source === 'parser') {
 
 mkdirSync(opt.out, { recursive: true });
 const fmtQ = (q) => (Math.round(q * 1000) / 1000).toString();
-const pickupOf = (doc) => {
-  const m = doc?.measures[0];
-  return m && m.lengthQ < m.nominalQ - 1e-6 ? m.lengthQ : 0;
-};
-
-/** Length of the first measure in quarters, from byte 1 of the first STIK record (16ths); null if absent. */
-function stikFirstLengthQ(b) {
-  for (let i = 0x180; i + 12 < b.length; i++) {
-    if (b[i] === 0x53 && b[i + 1] === 0x54 && b[i + 2] === 0x49 && b[i + 3] === 0x4b) {
-      const len16 = b[i + 9];
-      return b[i + 8] === 0 && len16 > 0 ? len16 / 4 : null;
-    }
-  }
-  return null;
-}
-
-/** Per-measure comparison: the MIDI timeline is cut at the candidate's own barlines. */
-function score(tl, doc) {
-  const cand = doc.notes.filter((n) => !n.grace && !n.tieCont);
-  // Measure windows on the MIDI timeline. A candidate that writes the pickup as a full bar, or
-  // shorter than PC stored it (TRUMPET1: printed eighth, stored quarter), is still given the
-  // stored pickup-length window, so one pickup difference does not shift every later bar.
-  const win = [];
-  let start = 0;
-  doc.measures.forEach((m, i) => {
-    const len = i === 0 && tl.pickupQ > 0 && (m.lengthQ > tl.pickupQ + 1e-6 || m.lengthQ < m.nominalQ - 1e-6) ? tl.pickupQ : m.lengthQ;
-    win.push({ startQ: start, lengthQ: len });
-    start += len;
-  });
-  const lastLen = doc.measures.at(-1)?.nominalQ || tl.fullQ;
-  const winOf = (q) => {
-    if (!win.length || q >= start - opt.tol) return win.length + Math.max(0, Math.floor((q - start + opt.tol) / lastLen));
-    let i = win.length - 1;
-    while (i > 0 && win[i].startQ > q + opt.tol) i--;
-    return i;
-  };
-  const midiIn = new Map();
-  for (const n of tl.notes) {
-    const i = winOf(n.q);
-    const w = win[i] ?? { startQ: start + (i - win.length) * lastLen };
-    if (!midiIn.has(i)) midiIn.set(i, []);
-    midiIn.get(i).push({ ...n, rel: n.q - w.startQ });
-  }
-  const nMeas = Math.max(doc.measures.length, ...[...midiIn.keys()].map((k) => k + 1));
-  const per = [];
-  const tot = { matched: 0, wrongPitch: 0, missing: 0, extra: 0 };
-  let firstDiff = null;
-  for (let i = 0; i < nMeas; i++) {
-    const ref = midiIn.get(i) ?? [];
-    const cn = cand.filter((n) => n.measure === i);
-    const { res, shift } = matchMeasure(ref, cn, opt.tol, i === 0);
-    per.push({ i, m: doc.measures[i], win: win[i], ref: ref.length, cand: cn.length, shift, matched: res.matched, missing: res.missing, extra: res.extra, wrong: res.wrongPitch });
-    if (firstDiff == null && (res.missing.length || res.extra.length || res.wrongPitch.length)) firstDiff = i + 1;
-    tot.matched += res.matched;
-    tot.wrongPitch += res.wrongPitch.length;
-    tot.missing += res.missing.length;
-    tot.extra += res.extra.length;
-  }
-  const order = (a, b) => a.k - b.k || a.rel - b.rel || a.pitch - b.pitch;
-  const refSeq = [...midiIn.entries()].flatMap(([k, ns]) => ns.map((n) => ({ ...n, k }))).sort(order);
-  const candSeq = cand.map((n) => ({ ...n, k: n.measure })).sort(order);
-  const seq = lcsLength(refSeq.map((n) => n.pitch), candSeq.map((n) => n.pitch));
-  const offBars = doc.measures.filter((m, i) => i > 0 && i < doc.measures.length - 1 && Math.abs(m.lengthQ - m.nominalQ) > 1e-6).length;
-  return {
-    per,
-    summary: {
-      notesAll: doc.notes.filter((n) => !n.grace).length,
-      notes: cand.length,
-      grace: doc.notes.filter((n) => n.grace).length,
-      tieCont: doc.notes.filter((n) => n.tieCont && !n.grace).length,
-      ...tot,
-      seq,
-      firstDiff,
-      measures: doc.measures.length,
-      pickup: pickupOf(doc),
-      offBars,
-      keys: doc.keys.map((k) => k.fifths),
-      times: doc.times.map((t) => `${t.beats}/${t.beatType}`),
-    },
-  };
-}
-
 function measureReport(per) {
   const lines = [];
   for (const p of per) {
@@ -217,10 +136,7 @@ for (const stem of stems) {
   // eighth-note pickup but stores (and exports) a quarter. Use that; fall back to the OMR of PC's
   // printout, then to the candidate. A full-length first STIK record (SONNY1) means the pickup is
   // padded into a whole bar; the OMR then gives the pickup length to shift the padded MIDI by.
-  const stikPickup = stikFirstLengthQ(pcBytes);
-  const sig0 = midi.timeSigs.find((t) => t.q <= 1e-9) ?? { num: 4, den: 4 };
-  const fullQ = (sig0.num * 4) / sig0.den;
-  const pickupQ = stikPickup != null && stikPickup < fullQ - 1e-6 ? stikPickup : (omr ? pickupOf(omr) : pickupOf(doc));
+  const pickupQ = midiPickupQ(pcBytes, midi, omr, doc);
   const tl = midiTimeline(midi, pickupQ, opt.tol);
   row.notatedPickup = omr ? pickupOf(omr) : null;
   row.midiBars = tl.bars.length;
@@ -229,13 +145,13 @@ for (const stem of stems) {
 
   let detail = null;
   if (doc) {
-    detail = score(tl, doc);
+    detail = score(tl, doc, opt.tol);
     Object.assign(row, detail.summary);
   } else {
     Object.assign(row, { notesAll: 0, notes: 0, matched: 0, wrongPitch: 0, missing: row.midi, extra: 0, seq: 0, measures: 0, offBars: 0 });
   }
   if (omr) {
-    const o = score(tl, omr);
+    const o = score(tl, omr, opt.tol);
     row.omrMeasures = o.summary.measures;
     row.omrKeys = o.summary.keys;
     row.omrMatch = o.summary.matched;
