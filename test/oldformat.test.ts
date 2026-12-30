@@ -87,6 +87,38 @@ describe('Personal Composer 2.x structure', () => {
     expect(ms.filter((m) => m.time).map((m) => `${m.time!.beats}/${m.time!.beatType}`)).toEqual(['3/8', '6/8', '2/4']);
     const brackets = ms.flatMap((m, i) => m.staves[0].directions.filter((d) => d.bracket?.type === 'start').map((d) => `${d.words}@${i}`));
     expect(brackets).toEqual(['Written@0', 'Played@3', 'Written@23', 'Played@25']);
+    // The measure-level slur in m8 joins the two slide notes (F# -> G) within the bar.
+    const m8 = ms[8].staves[0].events.filter((e) => e.kind === 'note');
+    expect(m8[0]).toMatchObject({ slurStarts: [1] });
+    expect(m8[1]).toMatchObject({ slurStops: [1] });
+    expect(s.warnings.filter((w) => /slur/.test(w))).toEqual([]);
+  });
+
+  const loadFixture = (file: string): Score =>
+    parsePc(new Uint8Array(readFileSync(join(__dirname, 'fixtures', 'oldformat', file))), file);
+
+  it('KISMAID2: tuplet numbered by glyph code (no string) and two-bar phrase slurs', () => {
+    const s = loadFixture('KISMAID2.pc');
+    const ms = s.parts[0].measures;
+    expect(ms).toHaveLength(12);
+    expect(s.warnings.filter((w) => !/format/i.test(w))).toEqual([]);
+    const notes = ms.flatMap((m) => m.staves[0].events.filter((e) => e.kind === 'note'));
+    expect(notes).toHaveLength(108);
+    // Slurs run from the first note of a bar to the last note of the next one (m9 -> m11 starts late).
+    const slurs = ms.flatMap((m, i) => m.staves[0].events.flatMap((e) => e.kind === 'note'
+      ? [...(e.slurStarts ?? []).map(() => `(${i}`), ...(e.slurStops ?? []).map(() => `${i})`)] : []));
+    expect(slurs).toEqual(['(0', '1)', '(2', '3)', '(4', '5)', '(6', '7)', '(8', '9)', '(9', '11)']);
+    expect(notes.filter((e) => e.kind === 'note' && e.tuplet?.start).length).toBeGreaterThan(0);
+  });
+
+  it('LEGACY1: a 16th triplet closing a pickup that PC stores as a quarter', () => {
+    const s = loadFixture('LEGACY1.PC');
+    const ms = s.parts[0].measures;
+    expect(s.warnings.filter((w) => !/format/i.test(w))).toEqual([]);
+    expect(ms[9]).toMatchObject({ implicit: true, length: 384 });
+    const m9 = ms[9].staves[0].events.filter((e) => e.kind === 'note');
+    expect(m9.map((e) => e.duration)).toEqual([128, 128, 128]);
+    expect(m9.every((e) => e.kind === 'note' && e.timeModification?.actual === 3)).toBe(true);
   });
 
   it('transposes chord symbols with the notes', () => {

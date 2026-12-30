@@ -264,8 +264,12 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
       q += TEXT_GEOMETRY_TAIL[type];
     }
   } else {
-    if (type === T_TUPLET && version < 0x29) {
-      // 2.x tuplets carry the number as a string (e.g. "3") before the 40-byte geometry.
+    if (type === T_TUPLET && version < 0x29 && (r.u8(p + 10) & 1) === 0) {
+      // Font word low byte 0 (KISMAID2): the number is the glyph code itself, no string.
+      if (charcode >= 0x30 && charcode <= 0x39) text = String.fromCharCode(charcode);
+    } else if (type === T_TUPLET && version < 0x29) {
+      // 2.x tuplets with font word low byte 1 carry the number as a string (e.g. "3") before
+      // the 40-byte geometry.
       const len = r.u16(q);
       if (len > 16) throw new Error(`implausible tuplet label length ${len} at 0x${q.toString(16)}`);
       text = r.latin1(q + 2, len);
@@ -477,6 +481,7 @@ function buildScore(blocks: RawBlock[], stik: StikRecord[], staffCount: number, 
       const rec = stik[m];
       const staffBlocks = grp.staves.map((s) => blocks[s * measureCount + m]);
       const measure = buildMeasure(staffBlocks, rec, m, displayNumber, ctx, warnings);
+      ctx.blockMeasures[m] = measure;
       if (old && measure.length < nominalLength(staffBlocks)) {
         // A short bar that starts the piece or completes a bar split by a mid-bar repeat is a
         // pickup: it does not count in the numbering, and it is only as long as what it holds
@@ -636,6 +641,10 @@ class PartContext {
   /** Pending cross-measure slurs keyed by geometry, per staff */
   pendingSlurs: Map<string, { measureIndex: number; staff: number; event: NoteEvent; number: number }>[] = [];
   slurCounter = 0;
+  /** 2.x measure-level slurs, positioned by time; resolved in finish() */
+  oldSlurs: { measureIndex: number; staff: number; startT16: number; delta: number; endT16: number }[] = [];
+  /** Built measure per block (measure) index, for resolving oldSlurs */
+  blockMeasures: Measure[] = [];
   wedgeCounter = 0;
   /** Alteration of the note that started a tie into the next measure, per staff, keyed by step+octave */
   tiedAlter: Map<string, number>[] = [];
@@ -681,6 +690,14 @@ class PartContext {
       endM.staves[b.staff]?.directions.push({ start: endM.length, placement: b.placement, bracket: { type: 'stop', number }, staff: b.staff + 1 });
     });
     let dangling = 0;
+    for (const s of this.oldSlurs) {
+      const from = nearestNote(this.blockMeasures[s.measureIndex], s.staff, s.startT16);
+      const to = nearestNote(this.blockMeasures[s.measureIndex + s.delta], s.staff, s.endT16);
+      if (!from || !to || from === to) { dangling++; continue; }
+      const number = (this.slurCounter++ % 6) + 1;
+      from.slurStarts = [...(from.slurStarts ?? []), number];
+      to.slurStops = [...(to.slurStops ?? []), number];
+    }
     for (const m of this.pendingSlurs) dangling += m.size;
     if (dangling) warnings.push(`${dangling} slur(s) in ${part.name} had no matching end and were dropped.`);
     for (const m of this.pendingSlurs) {
@@ -689,6 +706,17 @@ class PartContext {
       }
     }
   }
+}
+
+/** The (first chord) note of a staff whose onset is closest to a time given in 16ths. */
+function nearestNote(measure: Measure | undefined, staff: number, t16: number): NoteEvent | undefined {
+  const at = t16 * (DIVISIONS / 4);
+  let best: NoteEvent | undefined;
+  for (const ev of measure?.staves[staff]?.events ?? []) {
+    if (ev.kind !== 'note' || ev.chord) continue;
+    if (!best || Math.abs(ev.start - at) < Math.abs(best.start - at)) best = ev;
+  }
+  return best;
 }
 
 function emptyMeasure(template: Measure, number: number): Measure {
@@ -989,6 +1017,14 @@ function applyMeasureItem(item: RawItem, sm: StaffMeasure, staffIndex: number, l
       break;
     }
     case T_SLUR: {
+      if (ctx.old && item.payload.length >= 26) {
+        // 2.x measure-level slur: a Bezier whose x is time (1/256 of a 16th from the start of the
+        // measure). The end point carries the number of measures it lies ahead (KISMAID2's
+        // two-bar phrase slurs; ROLL1 m8 ends in the same measure). Resolved once all measures exist.
+        const dv = new DataView(item.payload.buffer, item.payload.byteOffset, item.payload.length);
+        ctx.oldSlurs.push({ measureIndex, staff: staffIndex, startT16: dv.getInt16(0, true) / 256, delta: dv.getUint16(22, true), endT16: dv.getInt16(24, true) / 256 });
+        break;
+      }
       // Cross-measure slur: matched by geometry with a later measure's item.
       const pending = ctx.pendingSlurs[staffIndex];
       const existing = pending.get(item.key);
@@ -1181,7 +1217,14 @@ function detectTuplets(events: Event[], measureLength: number): void {
       let endReached = false;
       while (j < heads.length) {
         nominalSum += heads[j].duration;
-        const after = heads[j + 1] ? heads[j + 1].start : measureLength;
+        let after = heads[j + 1] ? heads[j + 1].start : measureLength;
+        // A tuplet that ends a stored-long pickup (LEGACY1's 16th triplet after the repeat sits in
+        // a bar stored as a quarter) is followed by silence, not a note: end it where the spacing
+        // of its earlier notes says the last one ends.
+        if (!heads[j + 1] && j > i && heads.slice(i, j + 1).some((h) => h.start % grid !== 0)) {
+          const r = (heads[j].start - ev.start) / (nominalSum - heads[j].duration);
+          after = Math.min(measureLength, Math.round((ev.start + nominalSum * r) / grid) * grid);
+        }
         const span = after - ev.start;
         if (after % grid === 0 && span > 0 && nominalSum > span) {
           const g = gcd(nominalSum, span);

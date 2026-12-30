@@ -142,7 +142,9 @@ run into the `MUSE` tag. The parser stops at a record that does not fit before `
   leading zero bytes, so the parser keeps scanning for the terminator rather than using a fixed size.
 - **0x33 tuplet.** In 2.x the number is a length-prefixed string (`01 00 33` = "3") between the
   26-byte header and the usual 40 bytes of geometry (ROLL1, SONYSM1). Without it SONYSM1 stopped
-  after 15 blocks.
+  after 15 blocks. The string is only there when the low byte of the font word (offset 10) is 1
+  (font 0x101/0x8101). KISMAID2 has font 0x100: no string, the number is the glyph code at
+  offset 24 (0x33 = "3"), and the 40 bytes of geometry follow the header directly.
 - **0x06 labelled line** (new type; ROLL1 m9 "slide"): `06 00 00 00`, 24 bytes of geometry, then
   `u16 len` + string. Read and ignored for now.
 

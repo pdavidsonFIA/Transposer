@@ -83,7 +83,7 @@ describe('npm run batch', () => {
     expect(by['junk.pc'].error).toMatch(/Not a Personal Composer file/);
     expect(by['empty.PC'].status).toBe('fail');
     expect(by['Sub Dir/Müller Walzer.pc']).toMatchObject({ status: 'ok', format: '0x00', version: '2.x', measures: '79', midi_match_pct: '100', midi_file: 'müller walzer.mid' });
-    expect(by['UPPER/ROLL1.PC']).toMatchObject({ status: 'warn', midi_match_pct: '100' });
+    expect(by['UPPER/ROLL1.PC']).toMatchObject({ status: 'ok', midi_match_pct: '100' });
     expect(by['UPPER/MÜLLER.PC']).toMatchObject({ status: 'ok', title: 'Trumpet Hornpipe' });
     // failures first in the CSV
     expect(rows.slice(0, 2).map((r) => r.status)).toEqual(['fail', 'fail']);

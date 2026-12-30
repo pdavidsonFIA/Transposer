@@ -37,7 +37,7 @@ def item(p):
             desc += f' geom={hx(q, q + GEOM[t])}'; q += GEOM[t]
         return q, desc
     if t in TEXTLIKE:
-        if t == 0x33 and ver < 0x29:
+        if t == 0x33 and ver < 0x29 and d[p + 10] & 1:
             n = u16(q); desc += f' str={d[q+2:q+2+n]!r}'; q += 2 + n
         return q + TEXTLIKE[t], desc + f' tail={hx(q, q + TEXTLIKE[t])}'
     return None, f'UNKNOWN {hx(p, p+32)}'
