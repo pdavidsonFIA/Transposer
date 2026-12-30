@@ -140,6 +140,13 @@ run into the `MUSE` tag. The parser stops at a record that does not fit before `
   Geometry seen (28 bytes for an empty string): `i16 x1, i16, i16 y, u16 span (measures), i16 x2,
   i16, i16 y, 00 01 00 01`, then the 10-byte terminator. ROLL1's "Written" item has two extra
   leading zero bytes, so the parser keeps scanning for the terminator rather than using a fixed size.
+- **0x04 slur (2.x, measure level).** Stored once, in the measure where it starts; the
+  identical-geometry pairing of later formats does not apply. The 36 bytes are a Bezier:
+  `i16 x0, i16 pos, i16 y`, then three `u16 measuresAhead, i16 x, i16 pos, i16 y` points, then
+  `00 20 00 20 00 00`. x is time from the start of the point's measure in 1/256 of a 16th, so the
+  slur runs from the note nearest x0 to the note nearest the last x, `measuresAhead` bars later.
+  KISMAID2 has two-bar phrase slurs (ahead = 1, or 2 for one starting on a bar's last note);
+  ROLL1 m8's slide slur stays in its bar (ahead = 0).
 - **0x33 tuplet.** In 2.x the number is a length-prefixed string (`01 00 33` = "3") between the
   26-byte header and the usual 40 bytes of geometry (ROLL1, SONYSM1). Without it SONYSM1 stopped
   after 15 blocks. The string is only there when the low byte of the font word (offset 10) is 1
