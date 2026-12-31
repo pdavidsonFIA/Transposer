@@ -1,0 +1,25 @@
+{
+  "source": "pdf/CUT.pdf (PC 2.0.5.2 printout): title/chords/texts read from the PDF text layer by pdfstruct.py, D.S. (a music-font glyph) added by hand; measures = Audiveris OMR count (matches); pickup, keys, times and barline counts are the parser values, spot-checked against the printout, not independently transcribed.",
+  "title": "",
+  "pickupQ": 0,
+  "measures": 12,
+  "keys": [
+    1
+  ],
+  "times": [
+    "4/4"
+  ],
+  "barlines": {
+    "forward": 0,
+    "backward": 0,
+    "double": 0,
+    "final": 1
+  },
+  "endings": [],
+  "parts": 1,
+  "chords": "",
+  "texts": [
+    "Cut",
+    "Tap"
+  ]
+}

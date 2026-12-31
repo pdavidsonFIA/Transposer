@@ -127,7 +127,24 @@ run into the `MUSE` tag. The parser stops at a record that does not fit before `
 
 ### Text-like items
 
-- **Music-font glyphs.** A 0x12 text item has no string when bit 7 of the font word (+10) is set
+- **Font word = font-table index (+10, low 6 bits).** Every 2.x sample has the same font table
+  (0 Personal Vienna, 1 Times New Roman, 2 Arial); the upper bits are flags (0x80, 0xc0, 0x8080,
+  0x100, 0x8100 seen). A text-like item in font 0 is a music-font glyph given by its code at +24
+  and carries **no string**; any other font means a `u16 len` + string follows the 26-byte header.
+  This holds for 0x12 texts, 0x1a symbols and 0x33 tuplets alike (survey of all 23 library files:
+  0x00/0x80/0xc0/0x8080/0x100 never have a string, 0x01/0x81/0x101/0x8101 always do). The earlier
+  rules (bit 7 for 0x12, low byte 1 for 0x33, never for 0x1a) broke on font 0x00 (the segno in
+  IRJIGC, GEORDIE, IROVR1, IRSING1A: misaligned/implausible counts in the next block) and on
+  Cut.pc's 0x1a symbol in font 0x81 (string "\xc2"). Reading a string where there is none (or
+  skipping one) misaligns every following block.
+- **Glyphs seen.** 0x25 = segno (𝄋, above the bar); 0xe3 = "D.S." (printed in italics; in 0x29
+  files 0xe3 is read as a coda); 0xdc = flat inside a chord name; 0xc2/0xc3/0xc7 = grace notes drawn
+  as 0x1a symbols on a note (ROLL1, Cut.pc, IRJIGC's "Humours of Donnybrook"), not converted.
+- **Chord flats.** Besides `"E 7"` + glyph over the space (TRUMPET1), IRSING1/IRSING1A store B♭ as
+  the text `"B"` with the 0xdc glyph either as a measure item (anchor up to 0x1a0 after the text's)
+  or as a 0x12 sub-item of the note the chord sits under (y relative to the note). That sub-item
+  comes with 5 stray copies at x ≈ 28600, y = -21457 which PC does not print.
+- **Music-font glyphs.** A 0x12 text item has no string when its font is the music font (above)
   (font 0x80/0xc0; e.g. the 0xcd roll mark in ROLL1, 0xdc in TRUMPET1). In 0x29 files the marker
   is the style word at +14 instead. Reading a string there swallowed the next two bytes and
   misaligned every following block — this was the cause of ROLL1's 0 notes.
@@ -250,3 +267,8 @@ with 0x40/0x60/0x20 for the top/middle/bottom staff of a bracket; the parser doe
   the renders; a chord between two close notes could snap to the wrong one.
 - Section names stay as bold words on their bar; they are not turned into rehearsal marks.
 - Staff names, MIDI programs and part brackets are not read from the header staff records.
+- IROVR1: three chords (A7 D A7 over "Martin Durkin" bars 49-51) are stored in the bars one system
+  further down ("The Holy Ground" 54-56) with y = -1121, i.e. drawn by x position into the system
+  above. The parser has no system breaks (nothing found in STIK or the block headers; STIK widths do
+  not sum to a constant per system), so they stay in bars 54-56. Structure check: chords differ.
+- Grace notes drawn as 0x1a glyphs (0xc2/0xc3/0xc7) are dropped (Cut.pc, IRJIGC, ROLL1).

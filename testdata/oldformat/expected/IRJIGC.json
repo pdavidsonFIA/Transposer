@@ -1,0 +1,28 @@
+{
+  "source": "pdf/IRJIGC.pdf (PC 2.0.5.2 printout): title/chords/texts read from the PDF text layer by pdfstruct.py, D.S. (a music-font glyph) added by hand; measures = Audiveris OMR count (matches); pickup, keys, times and barline counts are the parser values, spot-checked against the printout, not independently transcribed.",
+  "title": "Jigs (cont)",
+  "pickupQ": 0.5,
+  "measures": 35,
+  "keys": [
+    1,
+    3
+  ],
+  "times": [
+    "6/8"
+  ],
+  "barlines": {
+    "forward": 1,
+    "backward": 2,
+    "double": 0,
+    "final": 0
+  },
+  "endings": [],
+  "parts": 1,
+  "chords": "a G C G a G e a a e C G a e C G a A D A B7 E7 A D A D E7 A A E7 A D A b E7 A",
+  "texts": [
+    "Rakes of Kildare",
+    "Fine",
+    "D.S.",
+    "Humours of Donnybrook"
+  ]
+}

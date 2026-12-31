@@ -23,7 +23,7 @@ def item(p):
     q = p + 26
     desc = f'tl {t:#x} font={u16(p+10):#x} size={u16(p+12):#x} sub={d[p+1]} x={i16(p+6)} y={i16(p+8)} char={u16(p+24):#x} style={u16(p+14):#x}'
     if t in (0x12, 0x32) or t in GEOM:
-        music = (d[p+10] & 0x80) != 0 if ver < 0x29 else (u16(p + 14) & 0xff00) == 0x0200
+        music = (d[p+10] & 0x3f) == 0 if ver < 0x29 else (u16(p + 14) & 0xff00) == 0x0200
         has = t != 0x12 or not music
         if has:
             n = u16(q); desc += f' str={d[q+2:q+2+n]!r}'; q += 2 + n
@@ -37,7 +37,7 @@ def item(p):
             desc += f' geom={hx(q, q + GEOM[t])}'; q += GEOM[t]
         return q, desc
     if t in TEXTLIKE:
-        if t == 0x33 and ver < 0x29 and d[p + 10] & 1:
+        if ver < 0x29 and (d[p + 10] & 0x3f) != 0:
             n = u16(q); desc += f' str={d[q+2:q+2+n]!r}'; q += 2 + n
         return q + TEXTLIKE[t], desc + f' tail={hx(q, q + TEXTLIKE[t])}'
     return None, f'UNKNOWN {hx(p, p+32)}'

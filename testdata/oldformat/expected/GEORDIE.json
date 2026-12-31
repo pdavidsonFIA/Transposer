@@ -1,0 +1,34 @@
+{
+  "source": "pdf/GEORDIE.pdf (PC 2.0.5.2 printout): title/chords/texts read from the PDF text layer by pdfstruct.py, D.S. (a music-font glyph) added by hand; measures = Audiveris OMR count (matches); pickup, keys, times and barline counts are the parser values, spot-checked against the printout, not independently transcribed.",
+  "title": "Geordie Jigs",
+  "pickupQ": 0.5,
+  "measures": 154,
+  "keys": [
+    4,
+    3,
+    2,
+    1
+  ],
+  "times": [
+    "6/8"
+  ],
+  "barlines": {
+    "forward": 2,
+    "backward": 9,
+    "double": 1,
+    "final": 1
+  },
+  "endings": [],
+  "parts": 1,
+  "chords": "E D E A E D E B7 E A E D A G A E7 A A D E7 A D E7 A A D E7 A E7 A D G D G D A7 D G D G A7 D A E7 A A E7 A D G D A7 D G D7 G D7 G D7 G C G A7 D7 G D7 G D7 G D7 C G e D7 G G C D G a D7 G G D7 G C G A7 D7 G D7 G C G D7 G G D7 G C G A7 D7 G D7 G D7 G A7 D7 C G D7 C D7 G C G D7 G G C G D7 G C G D7 G G C G D7 G C G D7 G",
+  "texts": [
+    "Elsie Marley",
+    "Fiery Clock Face",
+    "Geordie had the bairn",
+    "Lambton Worm",
+    "Blaydon Races",
+    "Billy Boy",
+    "The Keel Row",
+    "D.S."
+  ]
+}

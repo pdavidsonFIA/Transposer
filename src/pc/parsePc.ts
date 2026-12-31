@@ -40,8 +40,13 @@ const DYNAMIC_GLYPHS: Record<number, DynamicMark> = {
 const SYMBOL_GLYPHS: Record<number, Articulation> = {
   0x9d: 'down-bow', 0x9c: 'up-bow', 0xd8: 'fermata', 0xd9: 'fermata',
 };
-/** Music-font glyphs that map to MusicXML direction signs. */
-const SIGN_GLYPHS: Record<number, 'segno' | 'coda'> = { 0x85: 'segno', 0xe2: 'coda', 0xe3: 'coda' };
+/**
+ * Music-font glyphs that map to MusicXML direction signs. 0x25 ('%') is the segno in 2.x files
+ * (IRJIGC m5, GEORDIE, IROVR1, IRSING1A; printed as 𝄋).
+ */
+const SIGN_GLYPHS: Record<number, 'segno' | 'coda'> = { 0x25: 'segno', 0x85: 'segno', 0xe2: 'coda', 0xe3: 'coda' };
+/** 2.x music-font glyphs that print a word; checked before SIGN_GLYPHS (0xe3 is not a coda there). */
+const OLD_TEXT_GLYPHS: Record<number, string> = { 0xe3: 'D.S.' };
 /**
  * 2.x note symbols (0x1a items). 0xbf is the "~" drawn under a note for an Irish roll (ROLL1 m1);
  * MusicXML has no roll, and a turn is the usual stand-in. 0xc2/0xc3 (grace notes drawn as
@@ -233,8 +238,9 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
   if (type === T_TEXT || type === T_LYRIC || type in TEXT_GEOMETRY_TAIL) {
     // Symbol-only text items (a music-font glyph such as a fermata or segno) carry no string.
     // They are recognised by the music-font marker in the style word at offset 14.
-    // In the 2.x formats (version < 0x29) the music font is flagged by bit 7 of the font word.
-    const musicFont = version < 0x29 ? (r.u8(p + 10) & 0x80) !== 0 : (r.u16(p + 14) & 0xff00) === 0x0200;
+    // In the 2.x formats (version < 0x29) the low 6 bits of the font word index the file's font
+    // table, whose entry 0 is the music font (Personal Vienna); see oldMusicFont().
+    const musicFont = version < 0x29 ? oldMusicFont(r, p) : (r.u16(p + 14) & 0xff00) === 0x0200;
     const hasString = type !== T_TEXT || !musicFont;
     void font;
     if (hasString) {
@@ -264,14 +270,15 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
       q += TEXT_GEOMETRY_TAIL[type];
     }
   } else {
-    if (type === T_TUPLET && version < 0x29 && (r.u8(p + 10) & 1) === 0) {
-      // Font word low byte 0 (KISMAID2): the number is the glyph code itself, no string.
-      if (charcode >= 0x30 && charcode <= 0x39) text = String.fromCharCode(charcode);
-    } else if (type === T_TUPLET && version < 0x29) {
-      // 2.x tuplets with font word low byte 1 carry the number as a string (e.g. "3") before
-      // the 40-byte geometry.
+    if (version < 0x29 && oldMusicFont(r, p)) {
+      // Music font (KISMAID2's tuplets, font 0x100): no string; a tuplet's number is the glyph
+      // code itself.
+      if (type === T_TUPLET && charcode >= 0x30 && charcode <= 0x39) text = String.fromCharCode(charcode);
+    } else if (version < 0x29) {
+      // Any other font: the item carries a string before its fixed tail — a tuplet number "3"
+      // (font 0x101: ROLL1, SONYSM1) or a symbol typed in a text font (Cut.pc's 0x1a, font 0x81).
       const len = r.u16(q);
-      if (len > 16) throw new Error(`implausible tuplet label length ${len} at 0x${q.toString(16)}`);
+      if (len > 64) throw new Error(`implausible symbol label length ${len} at 0x${q.toString(16)}`);
       text = r.latin1(q + 2, len);
       q += 2 + len;
     }
@@ -283,6 +290,18 @@ function readTextLike(r: Reader, p: number, type: number, version: number): { it
     item: { type, sub, x, y, font, charcode, text, payload, key: hex(payload), anchor: r.u16(p + 4), size: r.u16(p + 12), style: r.u16(p + 14), span },
     end: q,
   };
+}
+
+/**
+ * 2.x text-like items: whether the item is set in the music font. The low 6 bits of the font word
+ * (+10) index the file's font table (Personal Vienna, Times New Roman, Arial in every sample), and
+ * the upper bits are flags (0x80, 0xc0, 0x8080 seen). Index 0 is the music font: the item is a
+ * glyph given by its code at +24 and carries no string. Any other index means a string follows the
+ * 26-byte header, for 0x12 texts as well as for 0x1a symbols and 0x33 tuplets. Font 0x00 (segno
+ * glyphs in the Irish jig files) and 0x81 (Cut.pc) broke the earlier bit-7 test.
+ */
+function oldMusicFont(r: Reader, p: number): boolean {
+  return (r.u8(p + 10) & 0x3f) === 0;
 }
 
 function readItem(r: Reader, p: number, version: number): { item: RawItem; end: number } | null {
@@ -801,7 +820,7 @@ function buildMeasure(staffBlocks: (RawBlock | undefined)[], rec: StikRecord, me
     ctx.tiedAlter[si] = newTied;
 
     // Measure-level items -> directions / slurs
-    for (const item of ctx.old ? mergeChordGlyphs(blk.items, warnings) : blk.items) {
+    for (const item of ctx.old ? mergeChordGlyphs(blk.items, warnings, noteChordGlyphs(blk)) : blk.items) {
       applyMeasureItem(item, sm, si, length, ctx, measureIndex, warnings);
     }
     // 2.x items are stored in editing order; keep directions in time order (stable for ties).
@@ -982,6 +1001,11 @@ function applyMeasureItem(item: RawItem, sm: StaffMeasure, staffIndex: number, l
       break;
     }
     case T_TEXT: {
+      if (ctx.old && !item.text && OLD_TEXT_GLYPHS[item.charcode]) {
+        // A music-font glyph that prints a word (0xe3 = "D.S." in IRJIGC, GEORDIE, IROVR1, IRSING1A).
+        sm.directions.push({ start: onsetAt(item.anchor ?? 0, sm, length), placement: place, words: OLD_TEXT_GLYPHS[item.charcode], style: 'italic', staff: staffIndex + 1 });
+        break;
+      }
       const sign = SIGN_GLYPHS[item.charcode];
       if (ctx.old && item.text && item.text.trim()) { applyOldText(item, sm, staffIndex, length, ctx); break; }
       if (item.text && item.text.trim()) {
@@ -1001,7 +1025,7 @@ function applyMeasureItem(item: RawItem, sm: StaffMeasure, staffIndex: number, l
         const style = item.font === 0x1d ? 'bold-italic' : 'italic';
         sm.directions.push({ start: 0, placement: place, words: text, style, staff: staffIndex + 1, sign });
       } else if (sign) {
-        sm.directions.push({ start: 0, placement: 'above', sign, staff: staffIndex + 1 });
+        sm.directions.push({ start: ctx.old ? onsetAt(item.anchor ?? 0, sm, length) : 0, placement: 'above', sign, staff: staffIndex + 1 });
       } else if (SYMBOL_GLYPHS[item.charcode] && lastNote) {
         lastNote.articulations = [...(lastNote.articulations ?? []), SYMBOL_GLYPHS[item.charcode]];
       } else if (item.charcode) {
@@ -1114,21 +1138,55 @@ const CHORD_GLYPHS: Record<number, string> = { 0xdc: 'b' };
  * PC 2.x has no chord-symbol object: "Eb7" is the text "E 7" with a flat glyph laid over the
  * space. Fold such a glyph into the text it overlaps so the chord can be read.
  */
-function mergeChordGlyphs(items: RawItem[], warnings: string[]): RawItem[] {
-  const glyphs = items.filter((it) => it.type === T_TEXT && it.text === undefined && it.anchor !== undefined);
-  if (!glyphs.length) return items;
+function mergeChordGlyphs(items: RawItem[], warnings: string[], noteGlyphs: RawItem[] = []): RawItem[] {
+  const glyphs = items.filter((it) => it.type === T_TEXT && it.text === undefined && it.anchor !== undefined && !(it.charcode in SIGN_GLYPHS));
+  if (!glyphs.length && !noteGlyphs.length) return items;
   const dropped = new Set<RawItem>();
   const out = items.map((it) => ({ ...it }));
-  for (const g of glyphs) {
-    const host = out.find((it) => it.type === T_TEXT && it.text?.includes(' ') && it.anchor !== undefined
-      && Math.abs(it.anchor - g.anchor!) <= 0x100 && Math.sign(it.y) === Math.sign(g.y));
-    if (!host) continue;
+  const near = (it: RawItem, g: RawItem) => it.type === T_TEXT && it.anchor !== undefined
+    && Math.abs(it.anchor - g.anchor!) <= 0x100 && Math.sign(it.y) === Math.sign(g.y);
+  for (const g of [...glyphs, ...noteGlyphs]) {
+    const fromNote = !glyphs.includes(g);
     const acc = CHORD_GLYPHS[g.charcode];
-    if (acc === undefined) warnings.push(`Unknown music-font glyph 0x${g.charcode.toString(16)} inside the text "${host.text}"; left out.`);
-    host.text = host.text!.replace(' ', acc ?? '');
-    dropped.add(g);
+    const host = fromNote ? undefined : out.find((it) => near(it, g) && it.text?.includes(' '));
+    if (host) {
+      if (acc === undefined) warnings.push(`Unknown music-font glyph 0x${g.charcode.toString(16)} inside the text "${host.text}"; left out.`);
+      host.text = host.text!.replace(' ', acc ?? '');
+      dropped.add(g);
+      continue;
+    }
+    // IRSING1 stores "B♭" as the text "B" with no space and the flat glyph after the letter: either
+    // as a measure item (glyph anchor up to 0x1a0 later than the text's, 40 units higher), or as a
+    // sub-item of the note the chord sits under (m3; its y is relative to the note, so only the side
+    // of the staff is compared).
+    const roots = acc === undefined ? [] : out.filter((it) => it.type === T_TEXT && it.anchor !== undefined
+      && Math.abs(it.anchor - g.anchor!) <= 0x200 && /^[A-Ga-g](?![#b])/.test(it.text ?? '')
+      && (fromNote ? Math.sign(it.y) === Math.sign(g.y) : Math.abs(it.y - g.y) <= 100));
+    const root = roots.sort((a, b) => Math.abs(a.anchor! - g.anchor!) - Math.abs(b.anchor! - g.anchor!))[0];
+    if (root) {
+      root.text = root.text!.charAt(0) + acc + root.text!.slice(1);
+      dropped.add(g);
+    }
   }
   return out.filter((_, i) => !dropped.has(items[i]));
+}
+
+/**
+ * Chord-accidental glyphs attached to a note instead of the measure (IRSING1 m3, IRSING1A m83: a
+ * 0x12 sub-item with glyph 0xdc below the note). They come with stray copies at absurd coordinates
+ * (x ~ 28600, y -21457) that PC does not print; only the one near the note is kept. Returned as
+ * measure-like items anchored at the note's onset.
+ */
+function noteChordGlyphs(blk: RawBlock): RawItem[] {
+  const out: RawItem[] = [];
+  for (const v of blk.layers) for (const l of v) for (const n of l.notes) {
+    for (const s of n.subs) {
+      if (s.type !== T_TEXT || s.text !== undefined || !(s.charcode in CHORD_GLYPHS)) continue;
+      if (Math.abs(s.x) > 2000 || Math.abs(s.y) > 2000) continue;
+      out.push({ ...s, anchor: Math.round(n.t * 256) });
+    }
+  }
+  return out;
 }
 
 const CHORD_RE = /^([A-Ga-g])([#b]?)((?:maj|min|m|dim|aug|sus|add|\+|°|o)?\d*(?:sus\d|add\d+|b5|#5)?)(?:\/([A-Ga-g])([#b]?))?$/;

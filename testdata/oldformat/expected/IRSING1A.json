@@ -1,0 +1,30 @@
+{
+  "source": "pdf/IRSING1A.pdf (PC 2.0.5.2 printout): title/chords/texts read from the PDF text layer by pdfstruct.py, D.S. (a music-font glyph) added by hand; measures = Audiveris OMR count (matches); pickup, keys, times and barline counts are the parser values, spot-checked against the printout, not independently transcribed.",
+  "title": "Irish Sing Along Jigs (cont)",
+  "pickupQ": 1.5,
+  "measures": 91,
+  "keys": [
+    1,
+    0,
+    -1
+  ],
+  "times": [
+    "6/8"
+  ],
+  "barlines": {
+    "forward": 0,
+    "backward": 1,
+    "double": 2,
+    "final": 1
+  },
+  "endings": [],
+  "parts": 1,
+  "chords": "G A7 D7 G D7 G C G A7 D7 G A7 D7 G D7 G G D7 G D7 G D7 G C F C G7 C F C F C G7 C G G7 C D7 G7 F C7 F C7 F F C7 Bb F C7 F C7 F",
+  "texts": [
+    "If you're Irish",
+    "With me Shellalagh under me arm",
+    "Fine",
+    "D.S.",
+    "Paddy McGinty's Goat"
+  ]
+}
